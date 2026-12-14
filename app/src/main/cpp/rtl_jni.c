@@ -15,17 +15,36 @@
  * control transfer (any command) handles events while it waits, so a sample
  * callback can fire on a command thread. Such samples are copied into a small
  * queue and handed to the sink on the readAsync thread before the next block,
- * so SampleSink.onSamples is only ever called on the readAsync thread.
+ * so SampleSink.onSamples is only ever called on the readAsync thread. If
+ * that queue is full (bufNum blocks), blocks are dropped and counted
+ * (takeDroppedBytes).
+ *
+ * libusb runs transfer callbacks with its event-waiters lock held, so a
+ * command issued from inside onSamples would deadlock; don't.
+ *
+ * Teardown: the patched rtlsdr_read_async() only returns once no transfer is
+ * in flight and no callback runs any more, so the per-read context can be
+ * freed afterwards. The exception is LIBUSB_ERROR_TIMEOUT: some transfers did
+ * not come back within 2 s and were leaked; then the per-read context is
+ * leaked as well (a late callback may still look at it) and the device must
+ * be closed.
+ *
+ * cancelAsync only has an effect while rtlsdr_read_async() is running
+ * (rtlsdr_cancel_async returns -2 before that); a caller racing the start of
+ * readAsync has to repeat it until readAsync returns.
  */
 
 #include <errno.h>
 #include <jni.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <android/log.h>
+
+#include <libusb.h>
 
 #include "rtl-sdr.h"
 
@@ -43,6 +62,7 @@
 
 struct rtl_handle {
 	rtlsdr_dev_t *dev;
+	atomic_llong dropped_bytes;	/* see takeDroppedBytes */
 };
 
 static jlong to_jhandle(struct rtl_handle *h)
@@ -50,14 +70,18 @@ static jlong to_jhandle(struct rtl_handle *h)
 	return (jlong)((uintptr_t)h >> 1);
 }
 
-static rtlsdr_dev_t *dev_of(jlong handle)
+static struct rtl_handle *handle_of(jlong handle)
 {
-	struct rtl_handle *h;
-
 	if (handle <= 0)
 		return NULL;
-	h = (struct rtl_handle *)((uintptr_t)handle << 1);
-	return h->dev;
+	return (struct rtl_handle *)((uintptr_t)handle << 1);
+}
+
+static rtlsdr_dev_t *dev_of(jlong handle)
+{
+	struct rtl_handle *h = handle_of(handle);
+
+	return h ? h->dev : NULL;
 }
 
 /* ------------------------------------------------------------------ open */
@@ -89,6 +113,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_open(JNIEnv *env UNUSED, jobject thiz UNU
 	}
 
 	h->dev = dev;
+	atomic_init(&h->dropped_bytes, 0);
 	return to_jhandle(h);
 }
 
@@ -96,12 +121,11 @@ JNIEXPORT void JNICALL
 Java_app_rtltcpserver_usb_RtlSdrNative_close(JNIEnv *env UNUSED, jobject thiz UNUSED,
 					     jlong handle)
 {
-	struct rtl_handle *h;
+	struct rtl_handle *h = handle_of(handle);
 	int r;
 
-	if (handle <= 0)
+	if (!h)
 		return;
-	h = (struct rtl_handle *)((uintptr_t)handle << 1);
 	if (h->dev) {
 		r = rtlsdr_close(h->dev);
 		if (r < 0)
@@ -323,7 +347,8 @@ struct read_ctx {
 	uint32_t buf_len;
 	pthread_t thread;	/* the readAsync thread */
 	rtlsdr_dev_t *dev;
-	int failed;		/* Java exception pending: deliver nothing more */
+	struct rtl_handle *handle;
+	atomic_int failed;	/* Java exception pending or read over */
 	int delivering;		/* inside onSamples (catches re-entry) */
 
 	/* blocks that completed on another thread, oldest at head */
@@ -343,7 +368,7 @@ static void call_sink(struct read_ctx *c, uint32_t len)
 	c->delivering = 0;
 
 	if ((*env)->ExceptionCheck(env)) {
-		c->failed = 1;
+		atomic_store(&c->failed, 1);
 		rtlsdr_cancel_async(c->dev);
 	}
 }
@@ -353,23 +378,23 @@ static void queue_block(struct read_ctx *c, const unsigned char *buf, uint32_t l
 	struct pending_buf *p;
 
 	pthread_mutex_lock(&c->lock);
-	if (c->count >= c->cap) {
-		c->dropped++;
-		goto out;
-	}
+	if (c->count >= c->cap)
+		goto drop;
 	p = &c->pending[(c->head + c->count) % c->cap];
 	if (!p->data) {
 		p->data = malloc(c->buf_len);
-		if (!p->data) {
-			c->dropped++;
-			goto out;
-		}
+		if (!p->data)
+			goto drop;
 	}
 	memcpy(p->data, buf, len);
 	p->len = len;
 	c->count++;
-out:
 	pthread_mutex_unlock(&c->lock);
+	return;
+drop:
+	c->dropped++;
+	pthread_mutex_unlock(&c->lock);
+	atomic_fetch_add(&c->handle->dropped_bytes, (long long)len);
 }
 
 /* On the readAsync thread: hand queued blocks to the sink, oldest first. */
@@ -379,7 +404,7 @@ static void flush_pending(struct read_ctx *c)
 	struct pending_buf *p;
 	uint32_t len;
 
-	while (!c->failed) {
+	while (!atomic_load(&c->failed)) {
 		pthread_mutex_lock(&c->lock);
 		if (c->count == 0) {
 			pthread_mutex_unlock(&c->lock);
@@ -401,7 +426,7 @@ static void read_cb(unsigned char *buf, uint32_t len, void *arg)
 {
 	struct read_ctx *c = arg;
 
-	if (c->failed)
+	if (atomic_load(&c->failed))
 		return;
 	if (len > c->buf_len)
 		len = c->buf_len;
@@ -414,7 +439,7 @@ static void read_cb(unsigned char *buf, uint32_t len, void *arg)
 	}
 
 	flush_pending(c);
-	if (c->failed)
+	if (atomic_load(&c->failed))
 		return;
 
 	(*c->env)->SetByteArrayRegion(c->env, c->array, 0, (jsize)len,
@@ -422,67 +447,113 @@ static void read_cb(unsigned char *buf, uint32_t len, void *arg)
 	call_sink(c, len);
 }
 
+static void free_read_ctx(JNIEnv *env, struct read_ctx *c)
+{
+	uint32_t i;
+
+	pthread_mutex_destroy(&c->lock);
+	for (i = 0; i < c->cap; i++)
+		free(c->pending[i].data);
+	free(c->pending);
+	if (c->array)
+		(*env)->DeleteLocalRef(env, c->array);
+	free(c);
+}
+
 JNIEXPORT jint JNICALL
 Java_app_rtltcpserver_usb_RtlSdrNative_readAsync(JNIEnv *env, jobject thiz UNUSED,
 						 jlong handle, jobject sink,
 						 jint bufNum, jint bufLen)
 {
-	rtlsdr_dev_t *dev = dev_of(handle);
-	struct read_ctx c;
+	struct rtl_handle *h = handle_of(handle);
+	struct read_ctx *c;
 	jclass cls;
-	uint32_t i;
+	jmethodID on_samples;
 	int r;
 
-	if (!dev || !sink)
+	if (!h || !h->dev || !sink)
 		return -1;
 	if (bufLen <= 0 || bufLen % 512 != 0) {
 		LOGE("readAsync: bufLen %d is not a positive multiple of 512", bufLen);
 		return -1;
 	}
 
-	memset(&c, 0, sizeof(c));
-	c.env = env;
-	c.sink = sink;
-	c.buf_len = (uint32_t)bufLen;
-	c.thread = pthread_self();
-	c.dev = dev;
-
 	cls = (*env)->GetObjectClass(env, sink);
-	c.on_samples = (*env)->GetMethodID(env, cls, "onSamples", "([BI)V");
+	on_samples = (*env)->GetMethodID(env, cls, "onSamples", "([BI)V");
 	(*env)->DeleteLocalRef(env, cls);
-	if (!c.on_samples)
+	if (!on_samples)
 		return -1;	/* NoSuchMethodError pending */
 
-	c.array = (*env)->NewByteArray(env, bufLen);
-	if (!c.array)
-		return -ENOMEM;	/* OutOfMemoryError pending */
-
-	c.cap = bufNum > 0 ? (uint32_t)bufNum : DEFAULT_BUF_NUMBER;
-	c.pending = calloc(c.cap, sizeof(*c.pending));
-	if (!c.pending) {
-		(*env)->DeleteLocalRef(env, c.array);
+	/* on the heap: leaked instead of freed if transfers do not come back */
+	c = calloc(1, sizeof(*c));
+	if (!c) {
 		LOGE("readAsync: out of memory");
 		return -ENOMEM;
 	}
-	pthread_mutex_init(&c.lock, NULL);
+	c->env = env;
+	c->sink = sink;
+	c->on_samples = on_samples;
+	c->buf_len = (uint32_t)bufLen;
+	c->thread = pthread_self();
+	c->dev = h->dev;
+	c->handle = h;
+	atomic_init(&c->failed, 0);
+	pthread_mutex_init(&c->lock, NULL);
 
-	r = rtlsdr_read_async(dev, read_cb, &c,
+	c->cap = bufNum > 0 ? (uint32_t)bufNum : DEFAULT_BUF_NUMBER;
+	c->pending = calloc(c->cap, sizeof(*c->pending));
+	if (!c->pending) {
+		LOGE("readAsync: out of memory");
+		free_read_ctx(env, c);
+		return -ENOMEM;
+	}
+
+	c->array = (*env)->NewByteArray(env, bufLen);
+	if (!c->array) {
+		free_read_ctx(env, c);
+		return -ENOMEM;	/* OutOfMemoryError pending */
+	}
+
+	r = rtlsdr_read_async(h->dev, read_cb, c,
 			      bufNum > 0 ? (uint32_t)bufNum : 0, (uint32_t)bufLen);
-	if (r < 0 && !c.failed)
-		LOGE("readAsync: rtlsdr_read_async returned %d", r);
-	if (c.dropped)
-		LOGW("readAsync: dropped %lu blocks that completed on another thread",
-		     c.dropped);
 
-	pthread_mutex_destroy(&c.lock);
-	for (i = 0; i < c.cap; i++)
-		free(c.pending[i].data);
-	free(c.pending);
-	(*env)->DeleteLocalRef(env, c.array);
+	/* from here on no callback hands anything to Java */
+	atomic_store(&c->failed, 1);
+
+	if (r < 0 && !(*env)->ExceptionCheck(env))
+		LOGE("readAsync: rtlsdr_read_async returned %d", r);
+	if (c->dropped)
+		LOGW("readAsync: dropped %lu blocks that completed on another thread",
+		     c->dropped);
+
+	if (r == LIBUSB_ERROR_TIMEOUT) {
+		/* librtlsdr leaked transfers that never came back; a late
+		 * callback may still reach this context, so leak it too (it
+		 * returns at once since failed is set) */
+		LOGE("readAsync: USB transfers did not come back, device must be closed");
+		(*env)->DeleteLocalRef(env, c->array);
+		c->array = NULL;
+		return r;
+	}
+
+	free_read_ctx(env, c);
 
 	/* a Java exception from onSamples, if any, is still pending and is
 	 * thrown when this method returns */
 	return r;
+}
+
+/* Sample bytes dropped by the hand-over queue since the last call. */
+JNIEXPORT jlong JNICALL
+Java_app_rtltcpserver_usb_RtlSdrNative_takeDroppedBytes(JNIEnv *env UNUSED,
+							jobject thiz UNUSED,
+							jlong handle)
+{
+	struct rtl_handle *h = handle_of(handle);
+
+	if (!h)
+		return 0;
+	return (jlong)atomic_exchange(&h->dropped_bytes, 0);
 }
 
 JNIEXPORT jint JNICALL

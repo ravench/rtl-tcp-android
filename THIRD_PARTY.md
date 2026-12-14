@@ -47,9 +47,30 @@ Changes (`third_party/patches/rtl-sdr-blog-android-fd.patch`):
   in a new static `rtlsdr_open_common()`. When detaching the kernel driver
   fails, open now returns -1 instead of 0.
 - `rtlsdr_mark_lost(rtlsdr_dev_t *dev)`: sets `dev_lost`, so that
-  `rtlsdr_read_async()` stops right after cancelling its transfers and
   `rtlsdr_close()` skips the wait for the async state and the register writes
-  of `rtlsdr_deinit_baseband()`.
+  of `rtlsdr_deinit_baseband()`, and `rtlsdr_read_async()` returns
+  `LIBUSB_ERROR_NO_DEVICE`.
+- Async teardown (fixes a use-after-free in upstream's stop path, which could
+  free transfers whose URBs were still in the kernel, and always did so when
+  `dev_lost` was set):
+  - every transfer has an atomic in-flight flag. It is set before submitting
+    and cleared as the last step of the transfer callback when the transfer is
+    not resubmitted. Transfers are only resubmitted while the state is
+    `RUNNING`;
+  - after a stop, `rtlsdr_read_async()` cancels whatever is still in flight
+    and handles events (100 ms steps) until no transfer is in flight, for at
+    most 2 s, also when the device is lost. Once it returns, no callback runs
+    any more. Transfers that did not come back are leaked on purpose (not
+    freed), the device is marked lost and `LIBUSB_ERROR_TIMEOUT` is returned.
+    Any further `rtlsdr_read_async()` call is refused, and the device must be
+    closed (`libusb_close` drops the leaked transfers from its list);
+  - if every transfer has failed while running, it stops with
+    `LIBUSB_ERROR_IO` instead of spinning forever;
+  - it always leaves the async state `INACTIVE`. `rtlsdr_close()` waits at
+    most 1 s for it;
+  - `rtlsdr_cancel_async()` also calls `libusb_interrupt_event_handler()`, so
+    a blocked event loop wakes at once instead of after its 1 s poll timeout.
+  - The flags use C11 `<stdatomic.h>`.
 
 Build options (as in the fork's own CMake): `rtlsdr_STATIC` for the static
 library and `DETACH_KERNEL_DRIVER=1` (its `-DDETACH_KERNEL_DRIVER=ON`).

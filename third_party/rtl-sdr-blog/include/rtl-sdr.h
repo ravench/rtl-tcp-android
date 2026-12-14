@@ -83,11 +83,11 @@ RTLSDR_API int rtlsdr_open_fd(rtlsdr_dev_t **dev, int fd);
 RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
 
 /*!
- * Tell the library that the device is gone or hangs: rtlsdr_read_async()
- * stops right after cancelling its transfers and rtlsdr_close() skips the
- * register writes (and the wait for the async state) that would only run
- * into USB timeouts. Call rtlsdr_cancel_async() afterwards to stop a running
- * rtlsdr_read_async().
+ * Tell the library that the device is gone or hangs: rtlsdr_close() skips
+ * the register writes (and the wait for the async state) that would only run
+ * into USB timeouts, and rtlsdr_read_async() reports LIBUSB_ERROR_NO_DEVICE.
+ * Call rtlsdr_cancel_async() afterwards to stop a running
+ * rtlsdr_read_async(), and rtlsdr_close() only after it has returned.
  *
  * \param dev the device handle given by rtlsdr_open() or rtlsdr_open_fd()
  * \return 0 on success
@@ -396,6 +396,15 @@ RTLSDR_API int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, v
  *		  should be a multiple of 16384 (URB size), set to 0
  *		  for default buffer length (16 * 32 * 512)
  * \return 0 on success
+ *
+ * The callback may run on any thread that handles libusb events (e.g. one
+ * waiting in a control transfer), not only on the calling thread. When this
+ * function returns, no transfer is in flight and no callback runs any more.
+ * After a cancel it waits at most about 2 s for the transfers to come back;
+ * transfers that did not are leaked, the device is marked lost and
+ * LIBUSB_ERROR_TIMEOUT (-7) is returned: close the device then (a late
+ * callback could still see ctx, so keep it alive). Returns
+ * LIBUSB_ERROR_NO_DEVICE (-4) if the device was lost (or marked lost).
  */
 RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
 				 rtlsdr_read_async_cb_t cb,
@@ -405,6 +414,7 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
 
 /*!
  * Cancel all pending asynchronous operations on the device.
+ * Has no effect (returns -2) unless rtlsdr_read_async() is running.
  *
  * \param dev the device handle given by rtlsdr_open()
  * \return 0 on success

@@ -37,5 +37,7 @@ internal object RtlSdrNative {
     external fun cancelAsync(handle: Long): Int
     /** The caller knows the stick is gone or hangs: later cancel/close skip register writes. */
     external fun markLost(handle: Long)
+    /** Sample bytes dropped in the JNI hand-over queue since the last call; any thread. */
+    external fun takeDroppedBytes(handle: Long): Long
     const val UNKNOWN_COMMAND = -1000
 }

@@ -11,17 +11,20 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class RtlSdrDeviceTest {
-    /** Records calls; readAsync blocks until cancelled, or (hung) until the connection closes. */
+    /**
+     * Records calls. readAsync blocks until cancelled; with [hangs] only a cancel after markLost
+     * ends it (like a stick that ignores the normal cancel); with [neverReturns] nothing does.
+     */
     private class FakeApi(val hangs: Boolean = false, val neverReturns: Boolean = false) : RtlSdrApi {
         val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val readStarted = CountDownLatch(1)
-        private val release = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        @Volatile var lost = false
         @Volatile var connectionClosed = false
 
         fun connectionClosed() {
             calls.add("connection.close")
             connectionClosed = true
-            if (hangs && !neverReturns) release.countDown()
         }
 
         override fun close(handle: Long) { calls.add("close") }
@@ -42,14 +45,18 @@ class RtlSdrDeviceTest {
         }
         override fun cancelAsync(handle: Long): Int {
             calls.add("cancel")
-            if (!hangs) release.countDown()
+            if (!neverReturns && (!hangs || lost)) release.countDown()
             return 0
         }
-        override fun markLost(handle: Long) { calls.add("markLost") }
+        override fun markLost(handle: Long) {
+            calls.add("markLost")
+            lost = true
+        }
+        override fun takeDroppedBytes(handle: Long) = 4096L
     }
 
     private fun device(api: FakeApi) =
-        RtlSdrDevice(api, 1L, "test", "/dev/bus/usb/001/002", api::connectionClosed, {}, cancelWaitMs = 100, releaseWaitMs = 200)
+        RtlSdrDevice(api, 1L, "test", "/dev/bus/usb/001/002", api::connectionClosed, {}, cancelWaitMs = 100, lostWaitMs = 200)
 
     @Test
     fun reportsTunerAndGains() {
@@ -84,31 +91,44 @@ class RtlSdrDeviceTest {
     }
 
     @Test
-    fun hungReadIsFreedByClosingTheConnectionFirst() {
+    fun hungReadIsMarkedLostAndClosedOnlyAfterItReturned() {
         val api = FakeApi(hangs = true)
         val d = device(api)
         val reader = thread { d.readSamples { _, _ -> } }
         assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
-        d.markLost()
-        d.cancelRead()
+        d.cancelRead() // ignored by the hanging stick
         d.close()
         reader.join(2_000)
         val calls = api.calls.toList()
-        assertTrue(calls.toString(), calls.indexOf("connection.close") < calls.indexOf("readAsync returned"))
+        assertTrue(calls.toString(), calls.indexOf("markLost") < calls.indexOf("readAsync returned"))
         assertTrue(calls.toString(), calls.indexOf("readAsync returned") < calls.indexOf("close"))
-        assertEquals(1, calls.count { it == "connection.close" })
+        assertTrue(calls.toString(), calls.indexOf("close") < calls.indexOf("connection.close"))
     }
 
     @Test
-    fun readThatNeverReturnsLeaksTheHandle() {
+    fun readThatNeverReturnsLeaksHandleAndConnection() {
         val api = FakeApi(hangs = true, neverReturns = true)
         val d = device(api)
         val reader = thread(isDaemon = true) { d.readSamples { _, _ -> } }
-        assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
+        try {
+            assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
+            d.close()
+            assertFalse("native close must not run under a live read", api.calls.contains("close"))
+            assertFalse("the connection must stay open while libusb may use it", api.connectionClosed)
+            assertTrue(api.calls.contains("markLost"))
+            assertTrue(reader.isAlive)
+        } finally {
+            api.release.countDown()
+            reader.join(2_000)
+        }
+    }
+
+    @Test
+    fun droppedBytesAreReportedUntilClosed() {
+        val d = device(FakeApi())
+        assertEquals(4096L, d.takeDroppedBytes())
         d.close()
-        assertFalse("native close must not run under a live read", api.calls.contains("close"))
-        assertTrue(api.connectionClosed)
-        assertTrue(reader.isAlive)
+        assertEquals(0L, d.takeDroppedBytes())
     }
 
     @Test

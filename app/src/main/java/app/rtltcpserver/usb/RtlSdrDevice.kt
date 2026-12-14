@@ -20,6 +20,7 @@ internal interface RtlSdrApi {
     fun readAsync(handle: Long, sink: SampleSink, bufNum: Int, bufLen: Int): Int
     fun cancelAsync(handle: Long): Int
     fun markLost(handle: Long)
+    fun takeDroppedBytes(handle: Long): Long
 }
 
 internal object NativeRtlSdrApi : RtlSdrApi {
@@ -35,19 +36,22 @@ internal object NativeRtlSdrApi : RtlSdrApi {
         RtlSdrNative.readAsync(handle, sink, bufNum, bufLen)
     override fun cancelAsync(handle: Long) = RtlSdrNative.cancelAsync(handle)
     override fun markLost(handle: Long) = RtlSdrNative.markLost(handle)
+    override fun takeDroppedBytes(handle: Long) = RtlSdrNative.takeDroppedBytes(handle)
 }
 
 /**
  * One opened stick: a native handle plus the USB connection whose file descriptor it uses.
  *
  * No native call races with [close]: every call holds the read lock and fails once closed;
- * [close] takes the write lock. A running [readSamples] is counted and [close] frees the native
- * handle only after it has returned:
- * - normal: cancel, the read returns, native close, then the USB connection;
- * - hung stick: mark lost, cancel, close the USB connection first (the kernel then fails the
- *   pending transfers so the read returns), wait again, then native close;
- * - the read never returns: the native handle is leaked (and logged) rather than freed while
- *   it is still in use.
+ * [close] takes the write lock. A running [readSamples] is counted and [close] frees nothing
+ * while it runs:
+ * - normal: (cancelled by the engine) the read returns, native close, then the USB connection;
+ * - read still running at close: cancel and wait; if that does not help, mark lost, cancel
+ *   again and wait longer than the native code's own bound;
+ * - the read never returns: both the native handle and the USB connection are leaked (and
+ *   logged). Closing the connection under a running libusb would not wake it (Linux does not
+ *   wake a poller on close) and its fd number could be reused by another socket or the
+ *   re-plugged stick while libusb still issues ioctls on it.
  */
 class RtlSdrDevice internal constructor(
     private val api: RtlSdrApi,
@@ -58,7 +62,7 @@ class RtlSdrDevice internal constructor(
     private val closeConnection: () -> Unit,
     private val log: (String) -> Unit,
     private val cancelWaitMs: Long = 1_000,
-    private val releaseWaitMs: Long = 3_000,
+    private val lostWaitMs: Long = 5_000,
 ) : SdrDevice {
     private val lock = ReentrantReadWriteLock()
     private var closed = false // guarded by lock
@@ -78,6 +82,7 @@ class RtlSdrDevice internal constructor(
     override fun resetBuffer(): Int = guarded(CLOSED) { api.resetBuffer(handle) }
     override fun cancelRead() = guarded(Unit) { api.cancelAsync(handle); Unit }
     override fun markLost() = guarded(Unit) { api.markLost(handle) }
+    override fun takeDroppedBytes(): Long = guarded(0L) { api.takeDroppedBytes(handle) }
 
     override fun readSamples(sink: (ByteArray, Int) -> Unit): Int {
         lock.read {
@@ -100,23 +105,20 @@ class RtlSdrDevice internal constructor(
             closed = true
         }
         // from here on no other native call starts; only a running read may remain
-        var connectionClosed = false
         if (!awaitReaders(0)) {
             api.cancelAsync(handle)
             if (!awaitReaders(cancelWaitMs)) {
-                log("USB read still running at close: closing the USB connection under it")
+                log("USB read still running at close: marking the stick lost")
                 api.markLost(handle)
                 api.cancelAsync(handle)
-                closeConnectionQuietly()
-                connectionClosed = true
-                if (!awaitReaders(releaseWaitMs)) {
-                    log("USB read never returned: native stick handle leaked")
+                if (!awaitReaders(lostWaitMs)) {
+                    log("USB read never returned: native stick handle and USB connection leaked")
                     return
                 }
             }
         }
         api.close(handle)
-        if (!connectionClosed) closeConnectionQuietly()
+        closeConnectionQuietly()
     }
 
     /** True once no read is running; waits up to [timeoutMs]. */

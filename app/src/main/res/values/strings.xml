@@ -2,4 +2,114 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <resources>
     <string name="app_name">RTL-TCP Server</string>
+
+    <!-- notification and one-line state -->
+    <string name="notification_channel">Server status</string>
+    <string name="notif_stopped">Server stopped</string>
+    <string name="notif_starting">Starting…</string>
+    <string name="notif_port_error">Cannot listen on port %1$d, retrying</string>
+    <string name="notif_no_stick">No stick</string>
+    <string name="notif_need_permission">USB permission needed — tap</string>
+    <string name="notif_stick_error">Stick error, reopening</string>
+    <string name="notif_listening">Listening on %1$s:%2$d · no client</string>
+    <string name="notif_listening_port">Listening on port %1$d · no client</string>
+    <string name="notif_streaming">Streaming to %1$s · %2$s</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="service_start_failed">Android did not allow the server to start (%1$s: %2$s). Open the app and start it there.</string>
+
+    <!-- header -->
+    <string name="server_switch">Server</string>
+    <string name="server_switch_on">Stop the server</string>
+    <string name="server_switch_off">Start the server</string>
+    <string name="battery_title">Battery optimisation is on</string>
+    <string name="battery_text">Android may pause the app when the screen is off, which stops the stream. Allow the app to run without battery restrictions so the server keeps working in your pocket.</string>
+    <string name="battery_button">Allow</string>
+
+    <!-- server section -->
+    <string name="section_server">Server</string>
+    <string name="label_addresses">Address</string>
+    <string name="no_addresses">No network address. Connect to Wi-Fi.</string>
+    <string name="label_bind_error">Problem</string>
+    <string name="label_discovery">Announced as</string>
+    <string name="not_announced">Not announced</string>
+    <string name="label_client">Client</string>
+    <string name="no_client">None</string>
+    <string name="client_since">%1$s since %2$s (%3$s)</string>
+    <string name="client_waiting">%1$s (waiting for the stick)</string>
+    <string name="label_clients_served">Clients so far</string>
+    <string name="clients_served_value">%1$d · turned away while busy: %2$d</string>
+
+    <!-- stick section -->
+    <string name="section_stick">Stick</string>
+    <string name="label_state">State</string>
+    <string name="device_stopped">Server stopped</string>
+    <string name="device_absent">No stick found. Plug in an RTL-SDR stick; most phones need a USB OTG adapter, and a powered hub helps if the phone cannot supply enough current.</string>
+    <string name="device_need_permission">The app needs permission to use the stick.</string>
+    <string name="device_opening">Opening the stick…</string>
+    <string name="device_ready">Ready, waiting for a client</string>
+    <string name="device_streaming">Streaming</string>
+    <string name="device_failed">Stick error, trying again: %1$s</string>
+    <string name="device_failed_unknown">Stick error, trying again</string>
+    <string name="grant_permission">Grant permission</string>
+    <string name="label_name">Name</string>
+    <string name="label_tuner">Tuner</string>
+    <string name="label_gain_steps">Gain steps</string>
+    <string name="gain_steps_value">%1$d, %2$s to %3$s</string>
+    <string name="label_frequency">Frequency</string>
+    <string name="label_sample_rate">Sample rate</string>
+    <string name="label_gain">Gain</string>
+    <string name="gain_auto">Automatic</string>
+    <string name="gain_manual">%1$s (manual)</string>
+    <string name="gain_index">Step %1$d (manual)</string>
+    <string name="label_agc">RTL AGC</string>
+    <string name="label_ppm">Frequency correction</string>
+    <string name="ppm_value">%1$d ppm</string>
+    <string name="label_bias_tee">Bias tee</string>
+    <string name="label_direct_sampling">Direct sampling</string>
+    <string name="direct_i">I branch</string>
+    <string name="direct_q">Q branch</string>
+    <string name="label_offset_tuning">Offset tuning</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="set_actual">%1$s (stick: %2$s)</string>
+    <string name="unknown">—</string>
+
+    <!-- stream section -->
+    <string name="section_stream">Stream</string>
+    <string name="label_delivered">Delivered</string>
+    <string name="delivered_value">%1$s of %2$s (%3$d %%)</string>
+    <string name="label_dropped">Dropped samples</string>
+    <string name="dropped_value">This client: %1$d · total: %2$d</string>
+    <string name="label_queue">Buffer fill</string>
+    <string name="queue_value">%1$d %%</string>
+    <string name="label_usb_errors">USB errors</string>
+    <string name="label_bytes_sent">Sent to client</string>
+    <string name="label_uptime">Server running for</string>
+
+    <!-- log section -->
+    <string name="section_log">Log</string>
+    <string name="log_empty">Nothing yet</string>
+    <string name="log_clear">Clear</string>
+
+    <!-- settings section -->
+    <string name="section_settings">Settings</string>
+    <string name="settings_next_start">Changes apply at the next start of the server.</string>
+    <string name="setting_port">Port</string>
+    <string name="setting_bind">Listen on address (empty: all)</string>
+    <string name="setting_frequency">Start frequency (MHz)</string>
+    <string name="setting_sample_rate">Start sample rate (MS/s)</string>
+    <string name="setting_auto_gain">Automatic gain at start</string>
+    <string name="setting_gain">Start gain (dB)</string>
+    <string name="setting_boot">Start the server when the phone starts</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_saved">Saved.</string>
+    <string name="settings_saved_running">Saved. Applies at the next start.</string>
+    <string name="error_not_a_number">Enter a number</string>
+    <string name="error_port_range">Use a port from 1024 to 65535</string>
+    <string name="error_address">Enter an IP address of this phone (digits, not a name), or leave it empty</string>
+    <string name="error_frequency">Use a frequency from 0.001 to 4294.967295 MHz</string>
+    <string name="error_sample_rate">librtlsdr accepts 0.225001–0.3 and 0.900001–3.2 MS/s</string>
+    <string name="error_gain">Use a gain from -10 to 60 dB</string>
+
+    <string name="footer">%1$s %2$s · GPL-2.0-or-later · Third-party code: libusb (LGPL-2.1-or-later), librtlsdr from rtl-sdr-blog (GPL-2.0-or-later); see THIRD_PARTY.md in the source code.</string>
 </resources>

@@ -92,7 +92,12 @@ class ServerEngine(
     private fun monitorLoop(r: Run) {
         val tick = maxOf(
             MIN_TICK_MS,
-            minOf(MAX_TICK_MS, r.config.usbStallTimeoutMs / 4, r.config.clientStallTimeoutMs / 4),
+            minOf(
+                MAX_TICK_MS,
+                r.config.usbStallTimeoutMs / 4,
+                r.config.usbStartTimeoutMs / 4,
+                r.config.clientStallTimeoutMs / 4,
+            ),
         )
         var lastPublish = 0L
         while (!r.stopLatch.await(tick, TimeUnit.MILLISECONDS)) {

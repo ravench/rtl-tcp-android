@@ -19,6 +19,12 @@ data class ServerConfig(
     /** No samples from the stick for this long while streaming counts as a USB error. */
     val usbStallTimeoutMs: Long = 3_000,
     /**
+     * Until the first samples of a read arrive, this shorter timeout applies instead, so a read
+     * that starts silent is repaired in about a second, well within the 5 s clients typically
+     * wait for data before they reconnect. Counted from the moment reading has really started.
+     */
+    val usbStartTimeoutMs: Long = 800,
+    /**
      * How long a new client waits for a stick that was never opened; then it is closed without
      * a header. Clients typically wait about 3 s for the header.
      */

@@ -38,6 +38,9 @@ internal class DeviceController(
         /** Reader thread only. */
         var bytes = 0L
         var flowReported = false
+
+        /** The first samples of this read have arrived (the start timeout no longer applies). */
+        @Volatile var started = false
         @Volatile var lastSampleNanos = System.nanoTime()
         @Volatile var stallReported = false
 
@@ -163,7 +166,8 @@ internal class DeviceController(
     fun checkStall(nowNanos: Long) {
         val j = currentJob ?: return
         if (j.cancelled || j.stallReported) return
-        if (nowNanos - j.lastSampleNanos > TimeUnit.MILLISECONDS.toNanos(config.usbStallTimeoutMs)) {
+        val timeoutMs = if (j.started) config.usbStallTimeoutMs else config.usbStartTimeoutMs
+        if (nowNanos - j.lastSampleNanos > TimeUnit.MILLISECONDS.toNanos(timeoutMs)) {
             j.stallReported = true
             events.put(Stalled(j.gen))
         }
@@ -239,7 +243,10 @@ internal class DeviceController(
                         val stats = readStats(j.device)
                         stats?.let { lastReadStats = it }
                         log.add(
-                            "no samples from the stick for ${config.usbStallTimeoutMs} ms" +
+                            (
+                                if (j.started) "no samples from the stick for ${config.usbStallTimeoutMs} ms"
+                                else "no samples in the first ${config.usbStartTimeoutMs} ms of the read"
+                                ) +
                                 (stats?.let { " (USB: ${it.describe()})" } ?: "") + ", recovering",
                         )
                         handle(DeviceEvent.StallDetected)
@@ -384,18 +391,24 @@ internal class DeviceController(
         }
     }
 
-    private fun startReading(): DeviceEvent? {
+    /**
+     * Starts a read. [prepare]: first re-select the USB interface, clear a halt on the bulk
+     * endpoint and reset the stick's FIFO (recover step 2, instead of resetBuffer; nothing else
+     * ever clears such a halt, and close and reopen do not). Falls back to step 1 once if step 2
+     * fails. False only right after the in-place recovery, which has just done step 2.
+     */
+    private fun startReading(prepare: Boolean = true): DeviceEvent? {
         val d = device ?: return null
         val rate = tuner.sampleRate.coerceAtLeast(1)
         // samples count as flowing again after about a second's worth
         val j = ReadJob(++gen, d, flowThreshold = rate.toLong() * 2)
-        // instead of resetBuffer: clear a halt on the bulk endpoint (harmless when none is set;
-        // nothing else ever clears it, and close and reopen do not) and reset the stick's FIFO
-        val prepared = deviceLock.withLock {
-            try {
-                d.recover(DeviceStateMachine.USB_STEP_CLEAR)
-            } catch (_: Exception) {
-                -1
+        val prepared = if (!prepare) 0 else deviceLock.withLock {
+            val r2 = recoverQuietly(d, DeviceStateMachine.USB_STEP_INTERFACE)
+            if (r2 >= 0 || r2 == RECOVER_NO_DEVICE) {
+                r2
+            } else {
+                log.add("re-selecting the USB interface failed ($r2), clearing the endpoint only")
+                recoverQuietly(d, DeviceStateMachine.USB_STEP_CLEAR)
             }
         }
         if (prepared == RECOVER_NO_DEVICE) {
@@ -410,6 +423,7 @@ internal class DeviceController(
             return DeviceEvent.StallDetected
         }
         queue.clear()
+        // the start timeout counts from here: the stick is open, replayed and prepared
         j.lastSampleNanos = System.nanoTime()
         job = j
         currentJob = j
@@ -429,6 +443,7 @@ internal class DeviceController(
                 if (!j.cancelled && len > 0) {
                     queue.write(buf, 0, len)
                     j.lastSampleNanos = System.nanoTime()
+                    j.started = true
                     j.bytes += len
                     if (!j.flowReported && j.bytes >= j.flowThreshold) {
                         j.flowReported = true
@@ -548,8 +563,14 @@ internal class DeviceController(
                 DeviceEvent.DeviceRemoved
             }
             r < 0 -> DeviceEvent.RecoveryFailed
-            else -> startReading()
+            else -> startReading(prepare = false)
         }
+    }
+
+    private fun recoverQuietly(d: SdrDevice, step: Int): Int = try {
+        d.recover(step)
+    } catch (_: Exception) {
+        -1
     }
 
     /** Under [deviceLock], no read running. Returns the step's result. */

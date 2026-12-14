@@ -25,6 +25,7 @@ class ServerEngineTest {
         queueCapacity = 1 shl 20,
         clientStallTimeoutMs = 600,
         usbStallTimeoutMs = 300,
+        usbStartTimeoutMs = 300,
         deviceWaitTimeoutMs = 400,
         takeoverIdleMs = 1_000,
         busyHoldMs = 300,
@@ -75,8 +76,8 @@ class ServerEngineTest {
         val c = streamingClient()
         waitFor("status shows client streaming") { status.client?.streaming == true }
         assertEquals(DeviceState.Streaming, status.deviceState)
-        // every read start clears the endpoint halt and the FIFO
-        assertEquals(listOf("recover 1"), provider.last.events.filter { it.startsWith("recover") })
+        // every read start re-selects the interface, clears the endpoint halt and the FIFO
+        assertEquals(listOf("recover 2"), provider.last.events.filter { it.startsWith("recover") })
         assertEquals(0, provider.last.resets.get())
         // keep reading, or the client counts as stalled before the one second rate window ends
         waitFor("rate measured") {
@@ -446,11 +447,18 @@ class ServerEngineTest {
         startAndListen()
         streamingClient()
         val first = provider.last
+        // the in-place step gets it going again, so no further stall follows
+        first.onRecover = { step ->
+            if (step == 2) first.producing = true
+            0
+        }
         first.producing = false
         waitFor("read again after recovery step 2") { first.reads.get() >= 2 }
         val e = first.events.toList()
         assertTrue(e.toString(), e.indexOf("cancel") in 0 until e.firstIndex("read returned 0"))
-        assertTrue(e.toString(), e.firstIndex("read returned") < e.indexOf("recover 2"))
+        // the start's own step 2, then the in-place one after the read returned
+        assertTrue(e.toString(), e.firstIndex("read returned") < e.lastIndexOf("recover 2"))
+        assertEquals(e.toString(), 2, e.count { it == "recover 2" })
         // step 2 keeps the stick configured: no close, no markLost, same stick
         assertFalse(e.toString(), e.contains("close"))
         assertFalse(e.toString(), e.contains("markLost"))
@@ -584,12 +592,12 @@ class ServerEngineTest {
         c1.send(CommandCode.FREQUENCY, 100_000_000)
         waitFor("ladder exhausted", 10_000) { provider.opened.size == 2 && provider.opened[1].closed }
         assertTrue(status.recoveryExhausted)
-        // stick 1: start (1), stall -> in place (2), start (1), stall -> device reset (3), close
-        // stick 2: start (1), stall -> ladder exhausted: device reset (3) again, close, long wait
+        // stick 1: start (2), silent -> in place (2) and read again, silent -> device reset (3), close
+        // stick 2: start (2), silent -> ladder exhausted: device reset (3) again, close, long wait
         assertEquals(
             listOf(
-                listOf("recover 1", "recover 2", "recover 1", "recover 3"),
-                listOf("recover 1", "recover 3"),
+                listOf("recover 2", "recover 2", "recover 3"),
+                listOf("recover 2", "recover 3"),
             ),
             recoverySteps(),
         )
@@ -625,7 +633,8 @@ class ServerEngineTest {
         provider.configure = { d ->
             d.producing = false
             d.onRecover = { step ->
-                if (step == 2) d.producing = true
+                // the read-start step does not help, the in-place recovery after a silent read does
+                if (step == 2 && d.reads.get() >= 1) d.producing = true
                 0
             }
         }
@@ -635,7 +644,7 @@ class ServerEngineTest {
         c.send(CommandCode.FREQUENCY, 100_000_000)
         c.readAtLeast(4_000_000)
         assertEquals(1, provider.opened.size)
-        assertEquals(listOf(listOf("recover 1", "recover 2", "recover 1")), recoverySteps())
+        assertEquals(listOf(listOf("recover 2", "recover 2")), recoverySteps())
         waitFor("no recovery shown") { status.recoveryStep == 0 && !status.recoveryExhausted }
         assertEquals(1, status.clientsServed)
         assertEquals(0, status.failedRecoveries)
@@ -650,7 +659,7 @@ class ServerEngineTest {
         assertArrayEquals(header, c.readHeader())
         c.send(CommandCode.FREQUENCY, 100_000_000)
         c.readAtLeast(4_000_000)
-        assertEquals(listOf(listOf("recover 1", "recover 2", "recover 1", "recover 3"), listOf("recover 1")), recoverySteps())
+        assertEquals(listOf(listOf("recover 2", "recover 2", "recover 3"), listOf("recover 2")), recoverySteps())
         waitFor("no recovery shown") { status.recoveryStep == 0 && !status.recoveryExhausted }
         assertEquals(1, status.clientsServed)
         assertEquals(1, status.failedRecoveries)
@@ -670,21 +679,23 @@ class ServerEngineTest {
         assertArrayEquals(header, c.readHeader())
         c.send(CommandCode.FREQUENCY, 100_000_000)
         c.readAtLeast(1_000_000)
-        assertEquals(listOf("recover 1", "recover 2", "recover 3"), recoverySteps()[0])
+        // start: step 2 fails, step 1 instead; silent -> in place step 2 fails -> device reset
+        assertEquals(listOf("recover 2", "recover 1", "recover 2", "recover 3"), recoverySteps()[0])
         assertEquals(1, provider.opened[0].reads.get())
     }
 
     @Test
     fun endpointPreparationFailureRecoversAtOnce() {
         provider.configure = { d ->
-            if (provider.opened.isEmpty()) d.onRecover = { step -> if (step == 1) -7 else 0 }
+            if (provider.opened.isEmpty()) d.onRecover = { step -> if (step <= 2) -7 else 0 }
         }
         startAndListen(config.copy(usbStallTimeoutMs = 30_000)) // a stall wait would time the test out
         val c = streamingClient()
         val first = provider.opened[0]
         assertEquals(0, first.reads.get())
-        // start fails (1), in place (2), start fails again (1), device reset (3), close
-        assertEquals(listOf("recover 1", "recover 2", "recover 1", "recover 3", "close"), first.events.toList())
+        // start: step 2 and step 1 fail -> ladder: in place step 2 fails -> device reset, close
+        assertEquals(listOf("recover 2", "recover 1", "recover 2", "recover 3", "close"), first.events.toList())
+        assertTrue(log().contains("re-selecting the USB interface failed (-7), clearing the endpoint only"))
         assertTrue(log().contains("preparing the USB endpoint failed (-7)"))
         c.readAtLeast(100_000)
     }
@@ -697,8 +708,42 @@ class ServerEngineTest {
         startAndListen()
         val c = streamingClient()
         val e = provider.opened[0].events.toList()
-        assertEquals(listOf("recover 1", "markLost", "close"), e)
+        assertEquals(listOf("recover 2", "markLost", "close"), e)
         c.readAtLeast(100_000)
+    }
+
+    @Test
+    fun silentStartIsRepairedInPlaceWhileTheSameClientWaits() {
+        // the first read of the stick starts silent; re-selecting the interface after the
+        // short start timeout brings the samples
+        provider.configure = { d ->
+            d.producing = false
+            d.onRecover = { step ->
+                if (step == 2 && d.reads.get() >= 1) d.producing = true
+                0
+            }
+        }
+        // only the start timeout can fire here
+        startAndListen(config.copy(usbStartTimeoutMs = 150, usbStallTimeoutMs = 30_000))
+        val c = connect()
+        assertArrayEquals(header, c.readHeader())
+        c.send(CommandCode.SAMPLE_RATE, 2_400_000)
+        c.readAtLeast(1_000_000) // the same socket, never closed
+        val d = provider.last
+        assertEquals(1, provider.opened.size)
+        assertEquals(2, d.reads.get())
+        val e = d.events.filter { it != "cancel" }
+        assertEquals(listOf("recover 2", "read returned 0", "recover 2"), e.take(3))
+        assertFalse(d.events.contains("close"))
+        assertEquals(1, status.clientsServed)
+        assertTrue(log().contains("no samples in the first 150 ms of the read"))
+        assertFalse(log().contains("left"))
+        waitFor("recovery over") { status.recoveryStep == 0 }
+        // with the defaults the repair (start timeout plus one step) stays well inside the 5 s
+        // clients wait for data, and far below the stall timeout of a running stream
+        val defaults = ServerConfig()
+        assertTrue(defaults.usbStartTimeoutMs * 2 < 5_000)
+        assertTrue(defaults.usbStartTimeoutMs < defaults.usbStallTimeoutMs)
     }
 
     @Test

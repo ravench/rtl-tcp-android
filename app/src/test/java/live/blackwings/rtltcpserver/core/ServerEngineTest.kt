@@ -75,7 +75,9 @@ class ServerEngineTest {
         val c = streamingClient()
         waitFor("status shows client streaming") { status.client?.streaming == true }
         assertEquals(DeviceState.Streaming, status.deviceState)
-        assertEquals(1, provider.last.resets.get())
+        // every read start clears the endpoint halt and the FIFO
+        assertEquals(listOf("recover 1"), provider.last.events.filter { it.startsWith("recover") })
+        assertEquals(0, provider.last.resets.get())
         // keep reading, or the client counts as stalled before the one second rate window ends
         waitFor("rate measured") {
             c.readAtLeast(50_000)
@@ -261,7 +263,8 @@ class ServerEngineTest {
         waitFor("reopened after stall") { provider.opened.size == 2 && status.deviceState == DeviceState.Streaming }
         assertTrue(first.closed)
         assertTrue(log().contains("no samples from the stick"))
-        assertEquals(1, status.usbErrors)
+        // first in place (step 2), then a device reset, close and reopen
+        assertEquals(2, status.usbErrors)
         c.readAtLeast(1_000_000)
     }
 
@@ -439,16 +442,19 @@ class ServerEngineTest {
     }
 
     @Test
-    fun recoveryAfterStallCancelsJoinsThenMarksLostAndCloses() {
+    fun stallStopsReadingRecoversInPlaceAndReadsAgain() {
         startAndListen()
         streamingClient()
         val first = provider.last
         first.producing = false
-        waitFor("reopened") { provider.opened.size == 2 }
+        waitFor("read again after recovery step 2") { first.reads.get() >= 2 }
         val e = first.events.toList()
-        assertTrue(e.toString(), e.indexOf("cancel") in 0 until e.firstIndex("read returned"))
-        assertTrue(e.toString(), e.firstIndex("read returned") < e.indexOf("markLost"))
-        assertTrue(e.toString(), e.indexOf("markLost") < e.indexOf("close"))
+        assertTrue(e.toString(), e.indexOf("cancel") in 0 until e.firstIndex("read returned 0"))
+        assertTrue(e.toString(), e.firstIndex("read returned") < e.indexOf("recover 2"))
+        // step 2 keeps the stick configured: no close, no markLost, same stick
+        assertFalse(e.toString(), e.contains("close"))
+        assertFalse(e.toString(), e.contains("markLost"))
+        assertEquals(1, provider.opened.size)
     }
 
     @Test
@@ -561,5 +567,144 @@ class ServerEngineTest {
         provider.last.driverDropped.set(4_000)
         waitFor("counted") { status.totalDroppedSamples >= 2_000 && (status.client?.droppedSamples ?: 0) >= 2_000 }
         c.readAtLeast(100_000)
+    }
+
+    // ---- recovery ladder ----
+
+    private val silentConfig = config.copy(silentRetryMs = listOf(60_000))
+
+    private fun recoverySteps() = provider.opened.map { d -> d.events.filter { it.startsWith("recover") } }
+
+    @Test
+    fun silentStickWalksTheLadderThenWaitsUntilAttachOrNewClient() {
+        provider.configure = { it.producing = false }
+        startAndListen(silentConfig)
+        val c1 = connect()
+        assertArrayEquals(header, c1.readHeader())
+        c1.send(CommandCode.FREQUENCY, 100_000_000)
+        waitFor("ladder exhausted", 10_000) { provider.opened.size == 2 && provider.opened[1].closed }
+        assertTrue(status.recoveryExhausted)
+        // stick 1: start (1), stall -> in place (2), start (1), stall -> device reset (3), close
+        // stick 2: start (1), stall -> ladder exhausted: device reset (3) again, close, long wait
+        assertEquals(
+            listOf(
+                listOf("recover 1", "recover 2", "recover 1", "recover 3"),
+                listOf("recover 1", "recover 3"),
+            ),
+            recoverySteps(),
+        )
+        provider.opened.forEach { d ->
+            assertFalse(d.events.toString(), d.events.contains("markLost"))
+            assertTrue(d.events.toString(), d.events.indexOf("recover 3") < d.events.indexOf("close"))
+        }
+        assertEquals(2, status.failedRecoveries)
+        assertTrue(log().contains("recovery 1 of 2: re-selecting the USB interface: ok"))
+        assertTrue(log().contains("recovery 2 of 2: resetting the USB device: ok"))
+        assertTrue(log().contains("transfers completed"))
+        // the long wait: no reopen by itself
+        Thread.sleep(300)
+        assertEquals(2, provider.opened.size)
+        // a USB event cuts it short
+        engine.notifyDeviceChanged()
+        waitFor("reopened after attach") { provider.opened.size == 3 }
+        waitFor("exhausted again", 5_000) { provider.opened[2].closed }
+        // a new client cuts it short too, and gets samples once the stick works again
+        provider.configure = {}
+        c1.close()
+        waitFor("slot free") { status.client == null }
+        val c2 = connect()
+        assertArrayEquals(header, c2.readHeader())
+        c2.send(CommandCode.FREQUENCY, 100_000_000)
+        c2.readAtLeast(4_000_000)
+        assertEquals(4, provider.opened.size)
+        waitFor("recovery over") { status.recoveryStep == 0 && !status.recoveryExhausted }
+    }
+
+    @Test
+    fun recoveryThatWorksInPlaceKeepsStickAndClient() {
+        provider.configure = { d ->
+            d.producing = false
+            d.onRecover = { step ->
+                if (step == 2) d.producing = true
+                0
+            }
+        }
+        startAndListen()
+        val c = connect()
+        assertArrayEquals(header, c.readHeader())
+        c.send(CommandCode.FREQUENCY, 100_000_000)
+        c.readAtLeast(4_000_000)
+        assertEquals(1, provider.opened.size)
+        assertEquals(listOf(listOf("recover 1", "recover 2", "recover 1")), recoverySteps())
+        waitFor("no recovery shown") { status.recoveryStep == 0 && !status.recoveryExhausted }
+        assertEquals(1, status.clientsServed)
+        assertEquals(0, status.failedRecoveries)
+    }
+
+    @Test
+    fun recoveryThatWorksAfterTheDeviceResetKeepsTheClient() {
+        // the first stick stays silent; the one opened after the device reset delivers
+        provider.configure = { d -> d.producing = provider.opened.size >= 1 }
+        startAndListen()
+        val c = connect()
+        assertArrayEquals(header, c.readHeader())
+        c.send(CommandCode.FREQUENCY, 100_000_000)
+        c.readAtLeast(4_000_000)
+        assertEquals(listOf(listOf("recover 1", "recover 2", "recover 1", "recover 3"), listOf("recover 1")), recoverySteps())
+        waitFor("no recovery shown") { status.recoveryStep == 0 && !status.recoveryExhausted }
+        assertEquals(1, status.clientsServed)
+        assertEquals(1, status.failedRecoveries)
+    }
+
+    @Test
+    fun failingRecoveryStepEscalatesAtOnce() {
+        // step 2 fails: straight to the device reset, without another stall wait
+        provider.configure = { d ->
+            if (provider.opened.isEmpty()) {
+                d.producing = false
+                d.onRecover = { step -> if (step == 2) -9 else 0 }
+            }
+        }
+        startAndListen()
+        val c = connect()
+        assertArrayEquals(header, c.readHeader())
+        c.send(CommandCode.FREQUENCY, 100_000_000)
+        c.readAtLeast(1_000_000)
+        assertEquals(listOf("recover 1", "recover 2", "recover 3"), recoverySteps()[0])
+        assertEquals(1, provider.opened[0].reads.get())
+    }
+
+    @Test
+    fun endpointPreparationFailureRecoversAtOnce() {
+        provider.configure = { d ->
+            if (provider.opened.isEmpty()) d.onRecover = { step -> if (step == 1) -7 else 0 }
+        }
+        startAndListen(config.copy(usbStallTimeoutMs = 30_000)) // a stall wait would time the test out
+        val c = streamingClient()
+        val first = provider.opened[0]
+        assertEquals(0, first.reads.get())
+        // start fails (1), in place (2), start fails again (1), device reset (3), close
+        assertEquals(listOf("recover 1", "recover 2", "recover 1", "recover 3", "close"), first.events.toList())
+        assertTrue(log().contains("preparing the USB endpoint failed (-7)"))
+        c.readAtLeast(100_000)
+    }
+
+    @Test
+    fun goneStickAtReadStartIsTreatedAsRemoved() {
+        provider.configure = { d ->
+            if (provider.opened.isEmpty()) d.onRecover = { RECOVER_NO_DEVICE }
+        }
+        startAndListen()
+        val c = streamingClient()
+        val e = provider.opened[0].events.toList()
+        assertEquals(listOf("recover 1", "markLost", "close"), e)
+        c.readAtLeast(100_000)
+    }
+
+    @Test
+    fun transferSizeFollowsTheSampleRate() {
+        startAndListen(config.copy(startSampleRate = 240_000))
+        streamingClient()
+        assertEquals(16_384, provider.last.requestedBlockBytes.last())
     }
 }

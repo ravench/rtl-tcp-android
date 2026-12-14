@@ -15,6 +15,7 @@ import live.blackwings.rtltcpserver.core.DeviceEvent.OpenNoPermission
 import live.blackwings.rtltcpserver.core.DeviceEvent.OpenOk
 import live.blackwings.rtltcpserver.core.DeviceEvent.ReadError
 import live.blackwings.rtltcpserver.core.DeviceEvent.RetryDue
+import live.blackwings.rtltcpserver.core.DeviceEvent.SamplesFlowing
 import live.blackwings.rtltcpserver.core.DeviceEvent.StallDetected
 import live.blackwings.rtltcpserver.core.DeviceEvent.Start
 import live.blackwings.rtltcpserver.core.DeviceEvent.Stop
@@ -27,6 +28,7 @@ import live.blackwings.rtltcpserver.core.DeviceState.Stopped
 import live.blackwings.rtltcpserver.core.DeviceState.Streaming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeviceStateMachineTest {
@@ -131,12 +133,27 @@ class DeviceStateMachineTest {
     }
 
     @Test
-    fun stallIsHandledLikeReadError() {
+    fun firstStallRecoversInPlaceSecondResetsAndCloses() {
         on(Start)
         on(OpenOk)
         on(ClientConnected)
-        assertEquals(listOf(Close(lost = true)), on(StallDetected))
-        assertEquals("USB stalled", m.lastError)
+        assertEquals(listOf(DeviceAction.Recover(2)), on(StallDetected))
+        assertEquals(Streaming, m.state)
+        assertEquals("no samples from the stick", m.lastError)
+        assertEquals(1, m.recoveryStep)
+        assertEquals(listOf(Close(lost = false, recoveryStep = 3)), on(StallDetected))
+        assertEquals(Failed, m.state)
+        assertEquals(2, m.recoveryStep)
+        assertEquals(500L, m.retryAtMs!! - now)
+    }
+
+    @Test
+    fun failedRecoveryStepEscalatesLikeAStall() {
+        on(Start)
+        on(OpenOk)
+        on(ClientConnected)
+        on(StallDetected)
+        assertEquals(listOf(Close(lost = false, recoveryStep = 3)), on(DeviceEvent.RecoveryFailed))
     }
 
     @Test
@@ -191,5 +208,87 @@ class DeviceStateMachineTest {
         assertEquals(emptyList<DeviceAction>(), on(ReadError))
         assertEquals(emptyList<DeviceAction>(), on(OpenOk))
         assertEquals(Absent, m.state)
+    }
+
+    // ---- recovery ladder for a stick that delivers no samples ----
+
+    /** One silent round: the in-place step, or close + reopen; returns the USB step used. */
+    private fun silentRound(): Int = when (val a = on(StallDetected).single()) {
+        is DeviceAction.Recover -> a.step
+        is Close -> {
+            now = m.retryAtMs!!
+            assertEquals(listOf(Open), on(RetryDue))
+            assertEquals(listOf(StartReading), on(OpenOk))
+            a.recoveryStep
+        }
+        else -> throw AssertionError(a.toString())
+    }
+
+    @Test
+    fun ladderIsStepTwoThenThreeThenThreeAgain() {
+        on(Start)
+        on(OpenOk)
+        on(ClientConnected)
+        assertEquals(listOf(2, 3, 3, 3), List(4) { silentRound() })
+        assertTrue(m.recoveryExhausted)
+        assertEquals(3, m.failedRecoveries)
+    }
+
+    @Test
+    fun samplesFlowingResetTheLadder() {
+        on(Start)
+        on(OpenOk)
+        on(ClientConnected)
+        silentRound()
+        silentRound()
+        assertEquals(2, m.recoveryStep)
+        on(SamplesFlowing)
+        assertEquals(0, m.recoveryStep)
+        assertEquals(listOf(DeviceAction.Recover(2)), on(StallDetected))
+        assertEquals(1, m.failedRecoveries)
+    }
+
+    @Test
+    fun exhaustedLadderWaitsLongerEachTime() {
+        val sm = DeviceStateMachine(listOf(500L), listOf(10_000L, 30_000L, 60_000L))
+        var t = 0L
+        sm.handle(Start, t)
+        sm.handle(OpenOk, t)
+        sm.handle(ClientConnected, t)
+        val delays = mutableListOf<Long>()
+        sm.handle(StallDetected, t) // in place, no wait
+        repeat(5) {
+            sm.handle(StallDetected, t)
+            delays.add(sm.retryAtMs!! - t)
+            t = sm.retryAtMs!!
+            sm.handle(RetryDue, t)
+            sm.handle(OpenOk, t)
+        }
+        assertEquals(listOf(500L, 10_000L, 30_000L, 60_000L, 60_000L), delays)
+    }
+
+    @Test
+    fun attachOrNewClientCutsTheLongWaitShort() {
+        on(Start)
+        on(OpenOk)
+        on(ClientConnected)
+        repeat(2) { silentRound() }
+        on(StallDetected)
+        assertTrue(m.recoveryExhausted)
+        assertEquals(Failed, m.state)
+        assertEquals(listOf(Open), on(DeviceChanged))
+        assertEquals(listOf(StartReading), on(OpenOk))
+        on(StallDetected)
+        on(ClientLeft)
+        assertEquals(listOf(Open), on(ClientConnected))
+        // before the ladder is exhausted a new client does not skip the short backoff
+        val m2 = DeviceStateMachine()
+        m2.handle(Start, 0)
+        m2.handle(OpenOk, 0)
+        m2.handle(ClientConnected, 0)
+        m2.handle(StallDetected, 0) // in place
+        m2.handle(StallDetected, 0) // device reset, close, short backoff
+        m2.handle(ClientLeft, 0)
+        assertEquals(emptyList<DeviceAction>(), m2.handle(ClientConnected, 0))
     }
 }

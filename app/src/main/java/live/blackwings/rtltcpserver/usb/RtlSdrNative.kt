@@ -39,5 +39,13 @@ internal object RtlSdrNative {
     external fun markLost(handle: Long)
     /** Sample bytes dropped in the JNI hand-over queue since the last call; any thread. */
     external fun takeDroppedBytes(handle: Long): Long
+    /**
+     * Only while no read is running. step 1: clear the halt on the bulk endpoint and reset the
+     * stick's FIFO; 2: re-select the USB interface, then as 1; 3: USB device reset.
+     * 0 ok, < 0 libusb error.
+     */
+    external fun recover(handle: Long, step: Int): Int
+    /** [completed, zeroLength, bytes, errors, timedOut, stall, overflow] of the current or last read; any thread. */
+    external fun readStats(handle: Long): LongArray
     const val UNKNOWN_COMMAND = -1000
 }

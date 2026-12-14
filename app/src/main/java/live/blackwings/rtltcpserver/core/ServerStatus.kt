@@ -34,6 +34,14 @@ data class ServerStatus(
     val queueCapacity: Int = 0,
     /** USB read errors, stalls and hangs since the server started. */
     val usbErrors: Int = 0,
+    /** Recovery step in progress for a stick that delivers no samples (1..3), 0 = none. */
+    val recoveryStep: Int = 0,
+    /** All recovery steps failed; still retried in the background, a re-plug is advised. */
+    val recoveryExhausted: Boolean = false,
+    /** Recoveries after which the stick still delivered nothing, since the server started. */
+    val failedRecoveries: Int = 0,
+    /** USB counters of the current or last read. */
+    val lastReadStats: UsbReadStats? = null,
     /** Clients that got a streaming session since the server started. */
     val clientsServed: Int = 0,
     /** Connections turned away because another client was streaming. */

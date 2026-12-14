@@ -153,6 +153,10 @@ class ServerEngine(
             queueBytes = q.size,
             queueCapacity = q.capacity,
             usbErrors = d.usbErrors.get(),
+            recoveryStep = d.recoveryStep,
+            recoveryExhausted = d.recoveryExhausted,
+            failedRecoveries = d.failedRecoveries,
+            lastReadStats = d.lastReadStats,
             clientsServed = c.clientsServed.get(),
             busyRejected = c.busyRejected.get(),
         )

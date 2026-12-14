@@ -28,11 +28,16 @@ internal class DeviceController(
     private data class Machine(val event: DeviceEvent) : Msg
     private data class ReadEnded(val gen: Int, val result: Int) : Msg
     private data class Stalled(val gen: Int) : Msg
+    private data class Flowing(val gen: Int) : Msg
     private data object Changed : Msg
     private data object Shutdown : Msg
 
-    private class ReadJob(val gen: Int, val device: SdrDevice) {
+    private class ReadJob(val gen: Int, val device: SdrDevice, val flowThreshold: Long) {
         @Volatile var cancelled = false
+
+        /** Reader thread only. */
+        var bytes = 0L
+        var flowReported = false
         @Volatile var lastSampleNanos = System.nanoTime()
         @Volatile var stallReported = false
 
@@ -42,7 +47,7 @@ internal class DeviceController(
     }
 
     private val events = LinkedBlockingQueue<Msg>()
-    private val machine = DeviceStateMachine(config.backoffMs)
+    private val machine = DeviceStateMachine(config.backoffMs, config.silentRetryMs)
     private val deviceLock = ReentrantLock()
 
     /** Written by the control thread under [deviceLock]. */
@@ -71,6 +76,14 @@ internal class DeviceController(
     @Volatile var state: DeviceState = DeviceState.Stopped
         private set
     @Volatile var lastError: String? = null
+        private set
+    @Volatile var recoveryStep = 0
+        private set
+    @Volatile var recoveryExhausted = false
+        private set
+    @Volatile var failedRecoveries = 0
+        private set
+    @Volatile var lastReadStats: UsbReadStats? = null
         private set
     @Volatile var actualFrequency: Long? = null
         private set
@@ -126,9 +139,16 @@ internal class DeviceController(
         }
     }
 
-    /** Called by the monitor: counts samples the driver dropped as dropped. */
+    /** Called by the monitor: counts samples the driver dropped as dropped; USB counters. */
     fun collectDrops() {
         device?.let { collectDrops(it) }
+        currentJob?.let { j -> readStats(j.device)?.let { lastReadStats = it } }
+    }
+
+    private fun readStats(d: SdrDevice): UsbReadStats? = try {
+        d.readStats()
+    } catch (_: Exception) {
+        null
     }
 
     private fun collectDrops(d: SdrDevice) {
@@ -214,10 +234,19 @@ internal class DeviceController(
                         )
                         handle(DeviceEvent.ReadError)
                     }
-                    is Stalled -> if (msg.gen == job?.gen) {
+                    is Stalled -> job?.takeIf { it.gen == msg.gen }?.let { j ->
                         usbErrors.incrementAndGet()
-                        log.add("no samples from the stick for ${config.usbStallTimeoutMs} ms, reopening it")
+                        val stats = readStats(j.device)
+                        stats?.let { lastReadStats = it }
+                        log.add(
+                            "no samples from the stick for ${config.usbStallTimeoutMs} ms" +
+                                (stats?.let { " (USB: ${it.describe()})" } ?: "") + ", recovering",
+                        )
                         handle(DeviceEvent.StallDetected)
+                    }
+                    is Flowing -> if (msg.gen == job?.gen) {
+                        if (machine.silentStalls > 0) log.add("samples are flowing again")
+                        handle(DeviceEvent.SamplesFlowing)
                     }
                     Changed -> onDeviceChanged()
                 }
@@ -257,7 +286,8 @@ internal class DeviceController(
                     DeviceAction.Open -> open()
                     DeviceAction.StartReading -> startReading()
                     DeviceAction.StopReading -> stopForClient()
-                    is DeviceAction.Close -> close(a.lost)
+                    is DeviceAction.Close -> close(a.lost, a.recoveryStep)
+                    is DeviceAction.Recover -> recoverInPlace(a.step)
                 }
                 if (follow != null) pending.add(follow)
             }
@@ -268,6 +298,9 @@ internal class DeviceController(
     private fun publishState() {
         state = machine.state
         lastError = machine.lastError
+        recoveryStep = machine.recoveryStep
+        recoveryExhausted = machine.recoveryExhausted
+        failedRecoveries = machine.failedRecoveries
         onChange()
     }
 
@@ -353,14 +386,28 @@ internal class DeviceController(
 
     private fun startReading(): DeviceEvent? {
         val d = device ?: return null
-        val j = ReadJob(++gen, d)
-        deviceLock.withLock {
-            val r = try {
-                d.resetBuffer()
+        val rate = tuner.sampleRate.coerceAtLeast(1)
+        // samples count as flowing again after about a second's worth
+        val j = ReadJob(++gen, d, flowThreshold = rate.toLong() * 2)
+        // instead of resetBuffer: clear a halt on the bulk endpoint (harmless when none is set;
+        // nothing else ever clears it, and close and reopen do not) and reset the stick's FIFO
+        val prepared = deviceLock.withLock {
+            try {
+                d.recover(DeviceStateMachine.USB_STEP_CLEAR)
             } catch (_: Exception) {
                 -1
             }
-            if (r < 0) log.add("resetting the USB buffer failed ($r)")
+        }
+        if (prepared == RECOVER_NO_DEVICE) {
+            log.add("the stick is gone")
+            return DeviceEvent.DeviceRemoved
+        }
+        if (prepared < 0) {
+            // a stick whose endpoint cannot be prepared will not stream: go to the recovery
+            // ladder now, do not wait for the stall timeout
+            usbErrors.incrementAndGet()
+            log.add("preparing the USB endpoint failed ($prepared), recovering")
+            return DeviceEvent.StallDetected
         }
         queue.clear()
         j.lastSampleNanos = System.nanoTime()
@@ -368,19 +415,25 @@ internal class DeviceController(
         currentJob = j
         lastReadFailed = false
         streamEpoch++
-        j.thread = Thread({ readLoop(j) }, "rtltcp-usb-reader").apply {
+        val blockBytes = UsbBlockSize.forRate(rate)
+        j.thread = Thread({ readLoop(j, blockBytes) }, "rtltcp-usb-reader").apply {
             isDaemon = true
             start()
         }
         return null
     }
 
-    private fun readLoop(j: ReadJob) {
+    private fun readLoop(j: ReadJob, blockBytes: Int) {
         val r = try {
-            j.device.readSamples { buf, len ->
+            j.device.readSamples(blockBytes) { buf, len ->
                 if (!j.cancelled && len > 0) {
                     queue.write(buf, 0, len)
                     j.lastSampleNanos = System.nanoTime()
+                    j.bytes += len
+                    if (!j.flowReported && j.bytes >= j.flowThreshold) {
+                        j.flowReported = true
+                        events.put(Flowing(j.gen))
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -418,6 +471,7 @@ internal class DeviceController(
             }
         }
         collectDrops(j.device)
+        readStats(j.device)?.let { lastReadStats = it }
         queue.clear()
         if (!returned) {
             log.add("USB read still has not returned, abandoning it")
@@ -446,19 +500,22 @@ internal class DeviceController(
     private fun stopForClient(): DeviceEvent? {
         if (!stopReading()) return null
         usbErrors.incrementAndGet()
-        return DeviceEvent.StallDetected
+        return DeviceEvent.ReadError
     }
 
     /**
-     * Stops reading first, then closes. The stick is marked lost before closing (so close skips
-     * register writes and does not wait on a stale async state) when it is known to be gone,
-     * its read ended with an error or the reader hangs.
+     * Stops reading first, then (for a stick that delivered no samples) runs [recoveryStep],
+     * then closes. The stick is marked lost before closing (so close skips the shutdown register
+     * writes and does not wait on a stale async state) only when it is gone, its read ended with
+     * an error or the reader hangs; a silent stick whose control transfers work is closed
+     * normally, so the next open starts from a powered-down stick.
      */
-    private fun close(lost: Boolean): DeviceEvent? {
+    private fun close(lost: Boolean, recoveryStep: Int = 0): DeviceEvent? {
         val d = device ?: return null
         val hung = stopReading()
         val markLost = lost || hung || lastReadFailed
         deviceLock.withLock {
+            if (recoveryStep > 0 && !markLost) recover(d, recoveryStep)
             if (markLost) {
                 try {
                     d.markLost()
@@ -474,8 +531,47 @@ internal class DeviceController(
         actualFrequency = null
         actualSampleRate = null
         actualGain = null
-        log.add(if (markLost) "stick closed after an error" else "stick closed")
+        log.add(if (markLost) "stick closed after an error" else "stick closed, reopening it")
         return null
+    }
+
+    /** Stops reading, runs a recovery step that keeps the stick configured, reads again. */
+    private fun recoverInPlace(step: Int): DeviceEvent? {
+        val d = device ?: return null
+        val hung = stopReading()
+        // a read that hung or ended with a USB error is not a silent stick: reopen it as lost
+        if (hung || lastReadFailed) return DeviceEvent.ReadError
+        val r = deviceLock.withLock { recover(d, step) }
+        return when {
+            r == RECOVER_NO_DEVICE -> {
+                log.add("the stick is gone")
+                DeviceEvent.DeviceRemoved
+            }
+            r < 0 -> DeviceEvent.RecoveryFailed
+            else -> startReading()
+        }
+    }
+
+    /** Under [deviceLock], no read running. Returns the step's result. */
+    private fun recover(d: SdrDevice, step: Int): Int {
+        val what = when (step) {
+            DeviceStateMachine.USB_STEP_CLEAR -> "clearing the USB endpoint and the stick's buffer"
+            DeviceStateMachine.USB_STEP_INTERFACE -> "re-selecting the USB interface"
+            else -> "resetting the USB device"
+        }
+        val which = if (machine.recoveryExhausted) {
+            "recovery (all steps tried, again)"
+        } else {
+            "recovery ${machine.recoveryStep} of ${DeviceStateMachine.RECOVERY_STEPS}"
+        }
+        val r = try {
+            d.recover(step)
+        } catch (e: Exception) {
+            log.add("$which: $what: ${e.javaClass.simpleName}: ${e.message}")
+            return -1
+        }
+        log.add("$which: $what: " + if (r >= 0) "ok" else "failed ($r)")
+        return r
     }
 
     private fun closeQuietly(d: SdrDevice) {

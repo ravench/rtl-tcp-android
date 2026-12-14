@@ -2,6 +2,7 @@
 package live.blackwings.rtltcpserver.usb
 
 import live.blackwings.rtltcpserver.core.SdrDevice
+import live.blackwings.rtltcpserver.core.UsbReadStats
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -21,6 +22,8 @@ internal interface RtlSdrApi {
     fun cancelAsync(handle: Long): Int
     fun markLost(handle: Long)
     fun takeDroppedBytes(handle: Long): Long
+    fun recover(handle: Long, step: Int): Int
+    fun readStats(handle: Long): LongArray
 }
 
 internal object NativeRtlSdrApi : RtlSdrApi {
@@ -37,6 +40,8 @@ internal object NativeRtlSdrApi : RtlSdrApi {
     override fun cancelAsync(handle: Long) = RtlSdrNative.cancelAsync(handle)
     override fun markLost(handle: Long) = RtlSdrNative.markLost(handle)
     override fun takeDroppedBytes(handle: Long) = RtlSdrNative.takeDroppedBytes(handle)
+    override fun recover(handle: Long, step: Int) = RtlSdrNative.recover(handle, step)
+    override fun readStats(handle: Long): LongArray = RtlSdrNative.readStats(handle)
 }
 
 /**
@@ -83,14 +88,20 @@ class RtlSdrDevice internal constructor(
     override fun cancelRead() = guarded(Unit) { api.cancelAsync(handle); Unit }
     override fun markLost() = guarded(Unit) { api.markLost(handle) }
     override fun takeDroppedBytes(): Long = guarded(0L) { api.takeDroppedBytes(handle) }
+    override fun readStats(): UsbReadStats? = guarded(null) { UsbReadStats.of(api.readStats(handle)) }
 
-    override fun readSamples(sink: (ByteArray, Int) -> Unit): Int {
+    /** Refused while a read runs (the native recovery needs the endpoint to itself). */
+    override fun recover(step: Int): Int = guarded(CLOSED) {
+        if (!awaitReaders(0)) READING else api.recover(handle, step)
+    }
+
+    override fun readSamples(blockBytes: Int, sink: (ByteArray, Int) -> Unit): Int {
         lock.read {
             if (closed) return CLOSED
             synchronized(readerMonitor) { readers++ }
         }
         try {
-            return api.readAsync(handle, Sink(sink), BUF_NUM, BUF_LEN)
+            return api.readAsync(handle, Sink(sink), BUF_NUM, blockBytes)
         } finally {
             synchronized(readerMonitor) {
                 readers--
@@ -151,10 +162,11 @@ class RtlSdrDevice internal constructor(
         /** librtlsdr's default number of USB transfers. */
         const val BUF_NUM = 15
 
-        /** 64 KiB per transfer: about 0.14 s at 240 kS/s, 14 ms at 2.4 MS/s. */
-        const val BUF_LEN = 65_536
 
         /** Returned by calls on a closed device. */
         const val CLOSED = -1001
+
+        /** Returned by [recover] while a read runs. */
+        const val READING = -1002
     }
 }

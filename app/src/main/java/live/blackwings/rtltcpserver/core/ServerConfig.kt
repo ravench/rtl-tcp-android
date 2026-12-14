@@ -42,6 +42,12 @@ data class ServerConfig(
     val probeGraceMs: Long = 250,
     /** How long a cancelled USB read may take to return before the stick counts as hanging. */
     val usbCancelTimeoutMs: Long = 2_000,
+    /**
+     * Retry delays once the recovery ladder for a stick that delivers no samples is exhausted
+     * (each attempt runs the last step again); the last one repeats. A USB event or a new
+     * client cuts the wait short.
+     */
+    val silentRetryMs: List<Long> = listOf(10_000L, 30_000L, 60_000L),
     /** Retry delays for opening the stick and binding the port; the last one repeats. */
     val backoffMs: List<Long> = DeviceStateMachine.DEFAULT_BACKOFF_MS,
     /** Periodic status publication interval. */

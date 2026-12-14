@@ -38,7 +38,15 @@ sealed interface DeviceEvent {
     data object OpenNoPermission : DeviceEvent
     data class OpenFailed(val message: String) : DeviceEvent
     data object ReadError : DeviceEvent
+
+    /** Streaming, but no samples arrive (control transfers may still work). */
     data object StallDetected : DeviceEvent
+
+    /** A [DeviceAction.Recover] step itself failed: escalate as after a stall. */
+    data object RecoveryFailed : DeviceEvent
+
+    /** Samples have really flowed again (about a second's worth) since the last start. */
+    data object SamplesFlowing : DeviceEvent
     data object ClientConnected : DeviceEvent
     data object ClientLeft : DeviceEvent
     data object RetryDue : DeviceEvent
@@ -49,8 +57,18 @@ sealed interface DeviceAction {
     data object StartReading : DeviceAction
     data object StopReading : DeviceAction
 
-    /** Stops reading if needed and closes. [lost]: the stick is gone or hanging (markLost first). */
-    data class Close(val lost: Boolean) : DeviceAction
+    /**
+     * Stops reading if needed and closes. [lost]: the stick is gone or its read failed (markLost
+     * first, skipping the shutdown register writes). [recoveryStep] > 0: before closing, run
+     * that recovery step (see SdrDevice.recover) on a stick that delivered no samples.
+     */
+    data class Close(val lost: Boolean, val recoveryStep: Int = 0) : DeviceAction
+
+    /**
+     * Stops reading, runs recovery [step] (one that leaves the stick configured, see
+     * SdrDevice.recover) and starts reading again, without closing.
+     */
+    data class Recover(val step: Int) : DeviceAction
 }
 
 /**
@@ -58,10 +76,32 @@ sealed interface DeviceAction {
  * passed in. The caller performs the returned actions in order, feeds their outcome back as
  * events and sends [DeviceEvent.RetryDue] once [retryAtMs] has passed.
  */
-class DeviceStateMachine(private val backoffMs: List<Long> = DEFAULT_BACKOFF_MS) {
+class DeviceStateMachine(
+    private val backoffMs: List<Long> = DEFAULT_BACKOFF_MS,
+    private val silentRetryMs: List<Long> = DEFAULT_SILENT_RETRY_MS,
+) {
     init {
         require(backoffMs.isNotEmpty())
+        require(silentRetryMs.isNotEmpty())
     }
+
+    /**
+     * Stalls in a row without samples flowing in between. Every read start already clears the
+     * endpoint halt and the FIFO (USB step 1), so the ladder for a silent read is: 1st stall ->
+     * USB step 2 (re-select the interface) and read again without closing; 2nd -> USB step 3
+     * (device reset), close and reopen; later ones: the ladder is exhausted, step 3 is retried
+     * with [silentRetryMs]. Reset by [DeviceEvent.SamplesFlowing].
+     */
+    var silentStalls: Int = 0; private set
+
+    /** Recoveries after which the stick still delivered nothing (since start). */
+    var failedRecoveries: Int = 0; private set
+
+    /** Position on the ladder (1..[RECOVERY_STEPS]) of the current attempt, 0 = none. */
+    val recoveryStep: Int get() = minOf(silentStalls, RECOVERY_STEPS)
+
+    /** All steps were tried without success; the last one is retried with long delays. */
+    val recoveryExhausted: Boolean get() = silentStalls > RECOVERY_STEPS
 
     var state: DeviceState = DeviceState.Stopped; private set
     var clientConnected: Boolean = false; private set
@@ -86,6 +126,8 @@ class DeviceStateMachine(private val backoffMs: List<Long> = DEFAULT_BACKOFF_MS)
                 failures = 0
                 lastError = null
                 clientConnected = false
+                silentStalls = 0
+                failedRecoveries = 0
                 open()
             }
             DeviceEvent.Stop -> {
@@ -126,18 +168,45 @@ class DeviceStateMachine(private val backoffMs: List<Long> = DEFAULT_BACKOFF_MS)
             DeviceEvent.OpenNoDevice -> openFailed(DeviceState.Absent, null, nowMs)
             DeviceEvent.OpenNoPermission -> openFailed(DeviceState.NeedPermission, "no USB permission", nowMs)
             is DeviceEvent.OpenFailed -> openFailed(DeviceState.Failed, event.message, nowMs)
-            DeviceEvent.ReadError, DeviceEvent.StallDetected -> {
+            DeviceEvent.ReadError -> {
                 if (!isOpen()) return emptyList()
-                lastError = if (event == DeviceEvent.ReadError) "USB read error" else "USB stalled"
+                lastError = "USB read error"
                 failWith(DeviceState.Failed, nowMs, DeviceAction.Close(lost = true))
+            }
+            DeviceEvent.StallDetected, DeviceEvent.RecoveryFailed -> {
+                if (!isOpen()) return emptyList()
+                lastError = "no samples from the stick"
+                if (silentStalls > 0) failedRecoveries++
+                silentStalls++
+                if (silentStalls == 1 && state == DeviceState.Streaming) {
+                    // the stick stays configured: no close and reopen needed
+                    return listOf(DeviceAction.Recover(USB_STEP_INTERFACE))
+                }
+                state = DeviceState.Failed
+                if (recoveryExhausted) {
+                    retryAtMs = nowMs + silentRetryMs[minOf(silentStalls - RECOVERY_STEPS - 1, silentRetryMs.size - 1)]
+                    failures++
+                } else {
+                    scheduleRetry(nowMs)
+                }
+                // control transfers still work: no markLost, the device reset and close follow
+                listOf(DeviceAction.Close(lost = false, recoveryStep = USB_STEP_RESET))
+            }
+            DeviceEvent.SamplesFlowing -> {
+                silentStalls = 0
+                if (lastError == "no samples from the stick") lastError = null
+                emptyList()
             }
             DeviceEvent.ClientConnected -> {
                 clientConnected = true
-                if (state == DeviceState.Ready) {
-                    state = DeviceState.Streaming
-                    listOf(DeviceAction.StartReading)
-                } else {
-                    emptyList()
+                when {
+                    state == DeviceState.Ready -> {
+                        state = DeviceState.Streaming
+                        listOf(DeviceAction.StartReading)
+                    }
+                    // a new client is worth trying again at once, not after the long wait
+                    state == DeviceState.Failed && recoveryExhausted -> open()
+                    else -> emptyList()
                 }
             }
             DeviceEvent.ClientLeft -> {
@@ -207,5 +276,13 @@ class DeviceStateMachine(private val backoffMs: List<Long> = DEFAULT_BACKOFF_MS)
 
     companion object {
         val DEFAULT_BACKOFF_MS = listOf(500L, 1_000L, 2_000L, 5_000L)
+        val DEFAULT_SILENT_RETRY_MS = listOf(10_000L, 30_000L, 60_000L)
+        /** Steps of the ladder for a silent read (USB steps 2 and 3). */
+        const val RECOVERY_STEPS = 2
+
+        /** SdrDevice.recover steps. */
+        const val USB_STEP_CLEAR = 1
+        const val USB_STEP_INTERFACE = 2
+        const val USB_STEP_RESET = 3
     }
 }

@@ -82,10 +82,28 @@ class FakeSdrDevice(
 
     override fun resetBuffer(): Int {
         resets.incrementAndGet()
-        return 0
+        return resetResult
     }
 
-    override fun readSamples(sink: (ByteArray, Int) -> Unit): Int {
+    /** Transfer sizes asked for, per read (the fake produces [blockSize] blocks anyway). */
+    val requestedBlockBytes = CopyOnWriteArrayList<Int>()
+
+    /** Result of [resetBuffer]; < 0 simulates a stick that cannot start. */
+    @Volatile var resetResult = 0
+
+    /** Result of [recover] per step; it may also change the fake (e.g. start producing). */
+    @Volatile var onRecover: (Int) -> Int = { 0 }
+
+    override fun recover(step: Int): Int {
+        check(!reading) { "recover during a read" }
+        events.add("recover $step")
+        return onRecover(step)
+    }
+
+    override fun readStats() = UsbReadStats(completed = reads.get().toLong(), bytes = bytesProduced.get())
+
+    override fun readSamples(blockBytes: Int, sink: (ByteArray, Int) -> Unit): Int {
+        requestedBlockBytes.add(blockBytes)
         check(!closed) { "read on a closed device" }
         // like librtlsdr: a cancel issued before the read started is forgotten
         cancel = false

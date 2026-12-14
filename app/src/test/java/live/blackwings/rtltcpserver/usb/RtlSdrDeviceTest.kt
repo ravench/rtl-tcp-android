@@ -53,6 +53,8 @@ class RtlSdrDeviceTest {
             lost = true
         }
         override fun takeDroppedBytes(handle: Long) = 4096L
+        override fun recover(handle: Long, step: Int): Int { calls.add("recover $step"); return 0 }
+        override fun readStats(handle: Long) = longArrayOf(3, 1, 196608, 0, 0, 0, 0)
     }
 
     private fun device(api: FakeApi) =
@@ -70,12 +72,12 @@ class RtlSdrDeviceTest {
         val api = FakeApi()
         val d = device(api)
         var got = 0
-        val reader = thread { d.readSamples { _, len -> got += len } }
+        val reader = thread { d.readSamples(65_536) { _, len -> got += len } }
         assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
         d.cancelRead()
         reader.join(2_000)
         d.close()
-        assertEquals(RtlSdrDevice.BUF_LEN, got)
+        assertEquals(65_536, got)
         assertEquals(listOf("readAsync", "cancel", "readAsync returned", "close", "connection.close"), api.calls)
     }
 
@@ -83,7 +85,7 @@ class RtlSdrDeviceTest {
     fun closeWhileReadingCancelsFirstAndWaits() {
         val api = FakeApi()
         val d = device(api)
-        val reader = thread { d.readSamples { _, _ -> } }
+        val reader = thread { d.readSamples(65_536) { _, _ -> } }
         assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
         d.close()
         reader.join(2_000)
@@ -94,7 +96,7 @@ class RtlSdrDeviceTest {
     fun hungReadIsMarkedLostAndClosedOnlyAfterItReturned() {
         val api = FakeApi(hangs = true)
         val d = device(api)
-        val reader = thread { d.readSamples { _, _ -> } }
+        val reader = thread { d.readSamples(65_536) { _, _ -> } }
         assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
         d.cancelRead() // ignored by the hanging stick
         d.close()
@@ -109,7 +111,7 @@ class RtlSdrDeviceTest {
     fun readThatNeverReturnsLeaksHandleAndConnection() {
         val api = FakeApi(hangs = true, neverReturns = true)
         val d = device(api)
-        val reader = thread(isDaemon = true) { d.readSamples { _, _ -> } }
+        val reader = thread(isDaemon = true) { d.readSamples(65_536) { _, _ -> } }
         try {
             assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
             d.close()
@@ -121,6 +123,29 @@ class RtlSdrDeviceTest {
             api.release.countDown()
             reader.join(2_000)
         }
+    }
+
+    @Test
+    fun recoverIsRefusedWhileReadingAndPassedOnOtherwise() {
+        val api = FakeApi()
+        val d = device(api)
+        val reader = thread { d.readSamples(65_536) { _, _ -> } }
+        assertTrue(api.readStarted.await(2, TimeUnit.SECONDS))
+        assertEquals(RtlSdrDevice.READING, d.recover(1))
+        d.cancelRead()
+        reader.join(2_000)
+        assertEquals(0, d.recover(2))
+        assertTrue(api.calls.contains("recover 2"))
+        assertFalse(api.calls.contains("recover 1"))
+    }
+
+    @Test
+    fun readStatsAreMapped() {
+        val s = device(FakeApi()).readStats()!!
+        assertEquals(3L, s.completed)
+        assertEquals(1L, s.zeroLength)
+        assertEquals(196_608L, s.bytes)
+        assertTrue(s.describe().startsWith("3 transfers completed, 1 empty, 196608 bytes"))
     }
 
     @Test
@@ -138,7 +163,9 @@ class RtlSdrDeviceTest {
         d.close()
         d.close() // idempotent
         assertEquals(RtlSdrDevice.CLOSED, d.command(1, 100_000_000))
-        assertEquals(RtlSdrDevice.CLOSED, d.readSamples { _, _ -> })
+        assertEquals(RtlSdrDevice.CLOSED, d.readSamples(65_536) { _, _ -> })
+        assertEquals(RtlSdrDevice.CLOSED, d.recover(1))
+        assertEquals(null, d.readStats())
         d.cancelRead()
         d.markLost()
         assertEquals(listOf("close", "connection.close"), api.calls)

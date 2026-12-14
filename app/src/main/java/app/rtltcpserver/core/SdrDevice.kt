@@ -35,8 +35,14 @@ interface SdrDevice {
     /** Makes a running [readSamples] return. May be called from any thread. */
     fun cancelRead()
 
-    /** The stick is known to be gone or hanging; make cancel and close quick. */
+    /**
+     * The stick is known to be gone or hanging, or its read ended with an error: later cancel
+     * and close skip register writes. Does not end a running read by itself.
+     */
     fun markLost()
+
+    /** Sample bytes the driver dropped (not delivered to [readSamples]) since the last call. */
+    fun takeDroppedBytes(): Long = 0
 
     /**
      * Releases the stick. The engine calls it only after [readSamples] has returned, except

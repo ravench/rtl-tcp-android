@@ -11,6 +11,8 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class ServerEngineTest {
     private val provider = FakeProvider()
@@ -24,6 +26,8 @@ class ServerEngineTest {
         clientStallTimeoutMs = 600,
         usbStallTimeoutMs = 300,
         deviceWaitTimeoutMs = 400,
+        takeoverIdleMs = 1_000,
+        busyHoldMs = 300,
         probeGraceMs = 30,
         usbCancelTimeoutMs = 300,
         backoffMs = listOf(20, 50, 100),
@@ -171,7 +175,7 @@ class ServerEngineTest {
         val c = connect()
         assertArrayEquals(header, c.readHeader())
         c.close()
-        waitFor("probe logged") { log().contains("left after the header") }
+        waitFor("probe logged") { log().contains("left before streaming") }
         assertEquals(0, provider.last.reads.get())
         assertEquals(DeviceState.Ready, status.deviceState)
         // and the next real client works
@@ -179,16 +183,34 @@ class ServerEngineTest {
     }
 
     @Test
-    fun secondClientWhileBusyGetsHeaderAndCloseFirstKeepsStreaming() {
+    fun secondClientWhileBusyGetsNothingAndIsClosedFirstKeepsStreaming() {
         startAndListen()
         val first = streamingClient()
         val second = connect()
-        assertArrayEquals(header, second.readHeader())
-        assertTrue("busy client closed", second.closedByServer(2_000))
+        val t0 = System.nanoTime()
+        // like a busy rtl_tcp: no header at all, then the connection ends
+        assertEquals(0, second.bytesUntilClosed(3_000))
+        val heldMs = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("held for $heldMs ms", heldMs >= config.busyHoldMs - 50)
         waitFor("busy counted") { status.busyRejected == 1 }
         first.readAtLeast(1_000_000)
         assertEquals(1, status.clientsServed)
         assertTrue(status.client?.streaming == true)
+        assertTrue(status.client!!.address.isNotEmpty())
+    }
+
+    @Test
+    fun busyConnectionsBeyondTheCapAreClosedAtOnce() {
+        startAndListen(config.copy(busyHoldMs = 3_000, maxBusyHeld = 2))
+        val first = streamingClient()
+        val held = List(2) { connect() }
+        waitFor("two held") { status.busyRejected == 2 }
+        val extra = connect()
+        val t0 = System.nanoTime()
+        assertEquals(0, extra.bytesUntilClosed(2_000))
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 1_500)
+        held.forEach { assertEquals(0, it.available()) }
+        first.readAtLeast(500_000)
     }
 
     @Test
@@ -248,7 +270,7 @@ class ServerEngineTest {
         startAndListen()
         val c = streamingClient()
         provider.available = false
-        provider.last.lost = true // reads fail like a removed stick
+        provider.last.failNextRead.set(true) // the read fails like with a removed stick
         waitFor("absent") { status.deviceState == DeviceState.Absent }
         assertTrue(status.client != null)
         provider.available = true
@@ -327,10 +349,13 @@ class ServerEngineTest {
 
     @Test
     fun failingAndSlowCommandsDoNotStopTheStream() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
         provider.configure = { d ->
             d.commandHandler = { cmd ->
                 if (cmd.code == CommandCode.GAIN.code) {
-                    Thread.sleep(200)
+                    entered.countDown()
+                    release.await(10, TimeUnit.SECONDS)
                     -5
                 } else {
                     0
@@ -339,10 +364,15 @@ class ServerEngineTest {
         }
         startAndListen()
         val c = streamingClient()
-        repeat(3) { c.send(CommandCode.GAIN, 100) }
-        val t0 = System.nanoTime()
-        c.readAtLeast(2_000_000)
-        assertTrue("samples kept flowing during the slow commands", (System.nanoTime() - t0) / 1_000_000 < 600)
+        try {
+            c.send(CommandCode.GAIN, 100)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            // the command is still blocked inside the stick, and the samples keep coming
+            c.readAtLeast(2_000_000)
+            assertEquals(1L, release.count)
+        } finally {
+            release.countDown()
+        }
         waitFor("failure logged") { log().contains("gain 10.0 dB: failed (-5)") }
         assertEquals(0, status.usbErrors)
         c.readAtLeast(100_000)
@@ -390,5 +420,146 @@ class ServerEngineTest {
         assertEquals(null, status.bindError)
         assertEquals(port, status.port)
         streamingClient()
+    }
+
+    // ---- teardown order (finding: cancel and join first, markLost only after errors) ----
+
+    private fun List<String>.firstIndex(prefix: String) = indexOfFirst { it.startsWith(prefix) }
+
+    @Test
+    fun recoveryAfterReadErrorMarksLostAfterTheReadReturned() {
+        startAndListen()
+        streamingClient()
+        val first = provider.last
+        first.failNextRead.set(true)
+        waitFor("reopened") { provider.opened.size == 2 }
+        val e = first.events.toList()
+        assertTrue(e.toString(), e.firstIndex("read returned -1") in 0 until e.indexOf("markLost"))
+        assertTrue(e.toString(), e.indexOf("markLost") < e.indexOf("close"))
+    }
+
+    @Test
+    fun recoveryAfterStallCancelsJoinsThenMarksLostAndCloses() {
+        startAndListen()
+        streamingClient()
+        val first = provider.last
+        first.producing = false
+        waitFor("reopened") { provider.opened.size == 2 }
+        val e = first.events.toList()
+        assertTrue(e.toString(), e.indexOf("cancel") in 0 until e.firstIndex("read returned"))
+        assertTrue(e.toString(), e.firstIndex("read returned") < e.indexOf("markLost"))
+        assertTrue(e.toString(), e.indexOf("markLost") < e.indexOf("close"))
+    }
+
+    @Test
+    fun hangingReadIsMarkedLostOnlyAfterTheCancelTimeout() {
+        startAndListen()
+        val c = streamingClient()
+        val first = provider.last
+        first.hang = FakeSdrDevice.Hang.UNTIL_LOST
+        first.producing = false
+        waitFor("reopened", 8_000) { provider.opened.size == 2 && status.deviceState == DeviceState.Streaming }
+        val e = first.events.toList()
+        assertTrue(e.toString(), e.indexOf("cancel") in 0 until e.indexOf("markLost"))
+        assertTrue(e.toString(), e.indexOf("markLost") < e.firstIndex("read returned"))
+        assertTrue(e.toString(), e.firstIndex("read returned") < e.indexOf("close"))
+        c.readAtLeast(500_000)
+    }
+
+    @Test
+    fun clientLeavingStopsReadingWithoutMarkLost() {
+        startAndListen()
+        val c = streamingClient()
+        c.close()
+        waitFor("ready") { status.deviceState == DeviceState.Ready }
+        engine.stop()
+        val e = provider.last.events.toList()
+        assertTrue(e.toString(), e.indexOf("cancel") in 0 until e.indexOf("read returned 0"))
+        assertTrue(e.toString(), e.indexOf("read returned 0") < e.indexOf("close"))
+        assertFalse(e.toString(), e.contains("markLost"))
+    }
+
+    // ---- stale samples ----
+
+    @Test
+    fun nextClientGetsOnlyFreshSamples() {
+        provider.configure = { it.blockSize = 32 * 1024; it.blockIntervalMs = 1 }
+        startAndListen(config.copy(queueCapacity = 256 * 1024))
+        val lazy = connect(receiveBuffer = 4096)
+        assertArrayEquals(header, lazy.readHeader())
+        lazy.send(CommandCode.FREQUENCY, 100_000_000)
+        waitFor("queue full of old samples") { (status.client?.droppedSamples ?: 0) > 0 }
+        lazy.close()
+        waitFor("slot free") { status.client == null }
+        val c = connect()
+        assertArrayEquals(header, c.readHeader())
+        val data = c.readBytes(100_000)
+        val d = provider.last
+        assertEquals(2, d.reads.get())
+        val start = d.readStartSeq.last()
+        val tag = d.readTags.last()
+        for (i in data.indices) {
+            assertEquals("byte $i", ((start + i).toInt() xor tag).toByte(), data[i])
+        }
+    }
+
+    // ---- dead clients ----
+
+    @Test
+    fun clientLeavingWhileWaitingForTheStickIsNoticedAtOnce() {
+        provider.available = false
+        startAndListen(config.copy(deviceWaitTimeoutMs = 5_000))
+        val c = connect()
+        waitFor("client registered") { status.client != null }
+        c.close()
+        waitFor("slot free well before the wait ends", 1_500) { status.client == null }
+        assertTrue(log().contains("left before streaming"))
+    }
+
+    @Test
+    fun newConnectionReplacesAClientThatHasNotStarted() {
+        startAndListen(config.copy(probeGraceMs = 5_000))
+        waitFor("ready") { status.deviceState == DeviceState.Ready }
+        val a = connect()
+        assertArrayEquals(header, a.readHeader())
+        val b = connect()
+        assertArrayEquals(header, b.readHeader())
+        assertTrue(a.closedByServer(2_000))
+        b.send(CommandCode.FREQUENCY, 100_000_000)
+        b.readAtLeast(200_000)
+        assertTrue(log().contains("replaces"))
+        assertEquals(0, status.busyRejected)
+    }
+
+    @Test
+    fun newConnectionReplacesAClientIdleWhileTheStickIsAway() {
+        startAndListen()
+        val a = streamingClient()
+        // the stick goes away; nothing is written to a for longer than takeoverIdleMs
+        provider.present = false
+        provider.available = false
+        engine.notifyDeviceChanged()
+        waitFor("absent") { status.deviceState == DeviceState.Absent }
+        Thread.sleep(config.takeoverIdleMs + 200)
+        val b = connect()
+        assertArrayEquals(header, b.readHeader())
+        b.send(CommandCode.FREQUENCY, 100_000_000)
+        assertTrue(a.closedByServer(2_000))
+        provider.present = true
+        provider.available = true
+        engine.notifyDeviceChanged()
+        b.readAtLeast(200_000)
+        assertTrue(log().contains("nothing sent to it"))
+    }
+
+    // ---- driver drops ----
+
+    @Test
+    fun driverDropsAreCounted() {
+        startAndListen()
+        val c = streamingClient()
+        provider.last.driverDropped.set(4_000)
+        waitFor("counted") { status.totalDroppedSamples >= 2_000 && (status.client?.droppedSamples ?: 0) >= 2_000 }
+        c.readAtLeast(100_000)
     }
 }

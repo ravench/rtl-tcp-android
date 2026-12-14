@@ -35,6 +35,27 @@ class FakeSdrDevice(
     @Volatile var closed = false
     @Volatile var lost = false
     @Volatile private var cancel = false
+
+    /** How the read reacts to a cancel. */
+    enum class Hang { NONE, UNTIL_LOST, UNTIL_CLOSED }
+    @Volatile var hang = Hang.NONE
+
+    /** Order of cancel, read end, markLost and close, for checking the teardown order. */
+    val events = CopyOnWriteArrayList<String>()
+
+    /**
+     * Byte i of the stream is (counter + i) xor tag, the counter running across reads and the
+     * tag differing per read, so data of different reads never looks continuous. The counter
+     * value at each read's start.
+     */
+    val readStartSeq = CopyOnWriteArrayList<Long>()
+
+    /** The tag of each read. */
+    val readTags = CopyOnWriteArrayList<Int>()
+    private var seq = 0L
+
+    /** Reported by [takeDroppedBytes] (like drops in the JNI hand-over). */
+    val driverDropped = AtomicLong()
     @Volatile var reading = false
         private set
 
@@ -70,36 +91,58 @@ class FakeSdrDevice(
         cancel = false
         reading = true
         reads.incrementAndGet()
+        readStartSeq.add(seq)
+        val tag = (reads.get() * 37 + 11) and 0xff
+        readTags.add(tag)
+        var r = 0
         try {
             val buf = ByteArray(blockSize)
-            var counter = 0
             while (true) {
-                if (cancel) return 0
-                if (lost) return -5
-                if (failNextRead.getAndSet(false)) return -1
-                if (!producing) {
+                if (cancel && when (hang) {
+                        Hang.NONE -> true
+                        Hang.UNTIL_LOST -> lost
+                        Hang.UNTIL_CLOSED -> closed
+                    }
+                ) {
+                    r = if (lost) -5 else 0
+                    return r
+                }
+                if (hang == Hang.UNTIL_CLOSED && closed) return 0
+                if (failNextRead.getAndSet(false)) {
+                    r = -1
+                    return r
+                }
+                if (!producing || cancel) {
                     LockSupport.parkNanos(2_000_000)
                     continue
                 }
-                for (i in buf.indices) buf[i] = (counter++).toByte()
+                for (i in buf.indices) buf[i] = ((seq + i).toInt() xor tag).toByte()
+                seq += buf.size
                 sink(buf, buf.size)
                 bytesProduced.addAndGet(buf.size.toLong())
                 LockSupport.parkNanos(blockIntervalMs * 1_000_000)
             }
         } finally {
             reading = false
+            events.add("read returned $r")
         }
     }
 
     override fun cancelRead() {
+        events.add("cancel")
         cancel = true
     }
 
+    /** Only flags the stick; does not end a read by itself (a cancel does). */
     override fun markLost() {
+        events.add("markLost")
         lost = true
     }
 
+    override fun takeDroppedBytes(): Long = driverDropped.getAndSet(0)
+
     override fun close() {
+        events.add("close")
         closed = true
     }
 
@@ -160,6 +203,30 @@ class TestClient(port: Int, receiveBuffer: Int? = null) : AutoCloseable {
             total += r
         }
         return total
+    }
+
+    /** Reads exactly [n] bytes. */
+    fun readBytes(n: Int): ByteArray = ByteArray(n).also { input.readFully(it) }
+
+    /** Bytes still waiting to be read. */
+    fun available(): Int = input.available()
+
+    /** Counts the bytes received until the server closes; fails if it does not within [timeoutMs]. */
+    fun bytesUntilClosed(timeoutMs: Int): Long {
+        socket.soTimeout = timeoutMs
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        try {
+            while (true) {
+                val r = input.read(buf)
+                if (r < 0) return total
+                total += r
+            }
+        } catch (_: SocketTimeoutException) {
+            throw AssertionError("not closed within $timeoutMs ms")
+        } catch (_: IOException) {
+            return total // reset
+        }
     }
 
     fun send(code: CommandCode, value: Int) {

@@ -18,8 +18,23 @@ data class ServerConfig(
     val clientStallTimeoutMs: Long = 15_000,
     /** No samples from the stick for this long while streaming counts as a USB error. */
     val usbStallTimeoutMs: Long = 3_000,
-    /** How long a client waits for a stick that was never opened before it is closed. */
-    val deviceWaitTimeoutMs: Long = 5_000,
+    /**
+     * How long a new client waits for a stick that was never opened; then it is closed without
+     * a header. Clients typically wait about 3 s for the header.
+     */
+    val deviceWaitTimeoutMs: Long = 2_000,
+    /**
+     * A new connection replaces the current client if that one has not started streaming yet or
+     * no byte could be written to it for this long (e.g. it vanished while the stick was away).
+     */
+    val takeoverIdleMs: Long = 5_000,
+    /**
+     * A connection that arrives while another client streams gets nothing (as with rtl_tcp,
+     * where it waits in the backlog) and is closed after this time.
+     */
+    val busyHoldMs: Long = 1_000,
+    /** At most this many such waiting connections are held; further ones are closed at once. */
+    val maxBusyHeld: Int = 8,
     /**
      * USB reading starts at a client's first command or after this delay, so a discovery
      * sweep (connect, read the header, disconnect) does not touch the stick at all.

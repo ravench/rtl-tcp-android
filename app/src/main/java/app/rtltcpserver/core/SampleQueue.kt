@@ -95,6 +95,12 @@ class SampleQueue(capacity: Int = DEFAULT_CAPACITY) {
         }
     }
 
+    /** Counts bytes lost before they reached the queue (e.g. in the USB driver) as dropped. */
+    fun countDropped(bytes: Long) {
+        if (bytes <= 0) return
+        lock.withLock { dropped += bytes }
+    }
+
     /** Discards everything queued (not counted as dropped). */
     fun clear() {
         lock.withLock {

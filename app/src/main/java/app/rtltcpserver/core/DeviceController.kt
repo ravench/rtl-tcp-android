@@ -35,6 +35,9 @@ internal class DeviceController(
         @Volatile var cancelled = false
         @Volatile var lastSampleNanos = System.nanoTime()
         @Volatile var stallReported = false
+
+        /** What readSamples returned; null while it runs. */
+        @Volatile var result: Int? = null
         lateinit var thread: Thread
     }
 
@@ -49,6 +52,9 @@ internal class DeviceController(
     private var job: ReadJob? = null
     private var gen = 0
     private var lastOpenProblem: String? = null
+
+    /** The last read ended with an error: mark the stick lost before closing it. */
+    private var lastReadFailed = false
 
     /** For the monitor's stall check. */
     @Volatile private var currentJob: ReadJob? = null
@@ -74,6 +80,14 @@ internal class DeviceController(
         private set
 
     val usbErrors = AtomicInteger()
+
+    /**
+     * Incremented each time reading starts, after the stale samples were cleared. A writer
+     * that remembered the value before asking for samples knows that queue data is fresh once
+     * it has changed.
+     */
+    @Volatile var streamEpoch = 0
+        private set
     val isOpen: Boolean get() = device != null
 
     private var thread: Thread? = null
@@ -109,6 +123,19 @@ internal class DeviceController(
                 if (left <= 0) return null
                 infoLock.wait(minOf(left, 50L))
             }
+        }
+    }
+
+    /** Called by the monitor: counts samples the driver dropped as dropped. */
+    fun collectDrops() {
+        device?.let { collectDrops(it) }
+    }
+
+    private fun collectDrops(d: SdrDevice) {
+        try {
+            queue.countDropped(d.takeDroppedBytes())
+        } catch (_: Exception) {
+            // status only
         }
     }
 
@@ -229,7 +256,7 @@ internal class DeviceController(
                 val follow = when (a) {
                     DeviceAction.Open -> open()
                     DeviceAction.StartReading -> startReading()
-                    DeviceAction.StopReading -> stopReading(lost = false)
+                    DeviceAction.StopReading -> stopForClient()
                     is DeviceAction.Close -> close(a.lost)
                 }
                 if (follow != null) pending.add(follow)
@@ -339,6 +366,8 @@ internal class DeviceController(
         j.lastSampleNanos = System.nanoTime()
         job = j
         currentJob = j
+        lastReadFailed = false
+        streamEpoch++
         j.thread = Thread({ readLoop(j) }, "rtltcp-usb-reader").apply {
             isDaemon = true
             start()
@@ -358,55 +387,94 @@ internal class DeviceController(
             if (!j.cancelled) log.add("USB read failed: ${e.javaClass.simpleName}: ${e.message}")
             -1
         }
+        j.result = r
         if (!j.cancelled) events.put(ReadEnded(j.gen, r))
     }
 
     /**
-     * Cancels the current read and waits for the reader to return. The cancel is repeated
-     * because a cancel that arrives before the read has really started is lost by librtlsdr.
-     * Returns [DeviceEvent.StallDetected] if the reader hangs (unless the stick is already
-     * known to be lost).
+     * Cancels the current read and waits for the reader to return, holding [deviceLock] all the
+     * time so no command is inside a control transfer (where libusb may run sample callbacks on
+     * the command thread) while the read is torn down. The reader's sink never takes the lock.
+     * The cancel is repeated because a cancel that arrives before the read has really started
+     * is lost by librtlsdr. Only if the reader has not returned after [ServerConfig.usbCancelTimeoutMs]
+     * is the stick marked lost, cancelled again and waited for once more.
+     * Afterwards the queue is cleared: what is left in it belongs to the old read.
+     * Returns true if the reader still hangs (it is then abandoned).
      */
-    private fun stopReading(lost: Boolean): DeviceEvent? {
-        val j = job ?: return null
+    private fun stopReading(): Boolean {
+        val j = job ?: return false
         job = null
         currentJob = null
         j.cancelled = true
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.usbCancelTimeoutMs)
+        val returned = deviceLock.withLock {
+            cancelAndJoin(j, config.usbCancelTimeoutMs) || run {
+                log.add("USB read did not stop within ${config.usbCancelTimeoutMs} ms, marking the stick lost")
+                try {
+                    j.device.markLost()
+                } catch (_: Exception) {
+                    // cancel anyway
+                }
+                cancelAndJoin(j, config.usbCancelTimeoutMs * 2)
+            }
+        }
+        collectDrops(j.device)
+        queue.clear()
+        if (!returned) {
+            log.add("USB read still has not returned, abandoning it")
+            return true
+        }
+        lastReadFailed = (j.result ?: 0) < 0
+        return false
+    }
+
+    private fun cancelAndJoin(j: ReadJob, timeoutMs: Long): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (true) {
+            if (!j.thread.isAlive) return true
             try {
                 j.device.cancelRead()
             } catch (_: Exception) {
                 // keep waiting
             }
             j.thread.join(CANCEL_RETRY_MS)
-            if (!j.thread.isAlive) return null
-            if (System.nanoTime() >= deadline) break
+            if (!j.thread.isAlive) return true
+            if (System.nanoTime() >= deadline) return false
         }
-        log.add("USB read did not stop within ${config.usbCancelTimeoutMs} ms")
-        if (lost) return null
+    }
+
+    /** Client left: stop reading. A reader that hangs makes the stick count as failed. */
+    private fun stopForClient(): DeviceEvent? {
+        if (!stopReading()) return null
         usbErrors.incrementAndGet()
         return DeviceEvent.StallDetected
     }
 
+    /**
+     * Stops reading first, then closes. The stick is marked lost before closing (so close skips
+     * register writes and does not wait on a stale async state) when it is known to be gone,
+     * its read ended with an error or the reader hangs.
+     */
     private fun close(lost: Boolean): DeviceEvent? {
         val d = device ?: return null
-        if (lost) {
-            try {
-                d.markLost()
-            } catch (_: Exception) {
-                // closing anyway
-            }
-        }
-        stopReading(lost = true)
+        val hung = stopReading()
+        val markLost = lost || hung || lastReadFailed
         deviceLock.withLock {
+            if (markLost) {
+                try {
+                    d.markLost()
+                } catch (_: Exception) {
+                    // closing anyway
+                }
+            }
+            collectDrops(d)
             closeQuietly(d)
             device = null
         }
+        lastReadFailed = false
         actualFrequency = null
         actualSampleRate = null
         actualGain = null
-        log.add(if (lost) "stick closed after an error" else "stick closed")
+        log.add(if (markLost) "stick closed after an error" else "stick closed")
         return null
     }
 

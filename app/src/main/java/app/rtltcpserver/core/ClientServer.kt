@@ -26,6 +26,9 @@ internal class ClientSession(
     /** nanoTime when the current socket write began; 0 while not writing. */
     @Volatile var writeStartedNanos = 0L
 
+    /** nanoTime of activation or of the last completed write. */
+    @Volatile var lastProgressNanos = System.nanoTime()
+
     /** Released by the first command or the end of the session. */
     val firstCommand = CountDownLatch(1)
 
@@ -44,6 +47,7 @@ internal class ClientSession(
     /** Marks the session streaming unless it already ended; returns whether it did. */
     @Synchronized fun activate(): Boolean {
         if (closed) return false
+        lastProgressNanos = System.nanoTime()
         activated = true
         return true
     }
@@ -60,9 +64,10 @@ internal class ClientSession(
 
 /**
  * The TCP side of one server run: the listening socket (kept open while the server runs,
- * rebound with backoff if binding fails), one streaming client at a time with a writer thread
- * (queue to socket) and a command thread (socket to stick), and a quick header-and-close for
- * further connections while one is streaming.
+ * rebound with backoff if binding fails) and one streaming client at a time with a writer thread
+ * (queue to socket) and a command thread (socket to stick). A new connection replaces a client
+ * that has not started streaming or to which nothing could be written for a while; otherwise it
+ * is held without any data for a moment and closed, as a busy rtl_tcp would leave it waiting.
  */
 internal class ClientServer(
     private val config: ServerConfig,
@@ -139,11 +144,15 @@ internal class ClientServer(
     private fun spawn(name: String, block: () -> Unit): Thread? = synchronized(threads) {
         if (!active) return null
         threads.removeAll { !it.isAlive }
-        Thread(block, name).apply {
-            isDaemon = true
-            threads.add(this)
-            start()
+        val t = Thread(block, name).apply { isDaemon = true }
+        threads.add(t)
+        try {
+            t.start()
+        } catch (e: Throwable) {
+            threads.remove(t)
+            throw e
         }
+        t
     }
 
     // ---- listening ----
@@ -214,9 +223,13 @@ internal class ClientServer(
             }
             try {
                 accepted(s)
-            } catch (e: Exception) {
-                log.add("client setup failed: ${e.javaClass.simpleName}: ${e.message}")
+            } catch (e: Throwable) {
+                // also e.g. OutOfMemoryError from Thread.start: drop this client, keep accepting
                 closeQuietly(s)
+                try {
+                    log.add("client setup failed: ${e.javaClass.simpleName}: ${e.message}")
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -231,9 +244,22 @@ internal class ClientServer(
             return
         }
         val session = ClientSession(s, address, clock(), queue.dropped)
-        if (!current.compareAndSet(null, session)) {
-            rejectBusy(s, address)
-            return
+        while (true) {
+            val cur = current.get()
+            if (cur == null) {
+                if (current.compareAndSet(null, session)) break
+                continue
+            }
+            val why = takeoverReason(cur, System.nanoTime())
+            if (why == null) {
+                holdBusy(s, address, cur.address)
+                return
+            }
+            if (current.compareAndSet(cur, session)) {
+                log.add("client $address replaces ${cur.address} ($why)")
+                endSession(cur, "replaced by $address")
+                break
+            }
         }
         log.add("client $address connected")
         onChange()
@@ -242,24 +268,45 @@ internal class ClientServer(
         if (writer == null) endSession(session, "server stopped") else lastWriter = writer
     }
 
-    /** Another client is streaming: send the header so discovery works, then close. */
-    private fun rejectBusy(s: Socket, address: String) {
+    /** Why [cur] may be replaced by a new connection; null if it is a live streaming client. */
+    private fun takeoverReason(cur: ClientSession, nowNanos: Long): String? {
+        if (cur.isClosed) return "it has left"
+        if (!cur.activated) return "it had not started streaming"
+        val idle = nowNanos - cur.lastProgressNanos
+        if (idle > TimeUnit.MILLISECONDS.toNanos(config.takeoverIdleMs)) {
+            return "nothing sent to it for ${TimeUnit.NANOSECONDS.toMillis(idle) / 1000} s"
+        }
+        return null
+    }
+
+    /**
+     * Another client is streaming. Like a busy rtl_tcp (where the connection waits in the
+     * backlog), send nothing: clients treat a header as a successful connect. Hold the
+     * connection for [ServerConfig.busyHoldMs], reading and discarding what it sends, then close.
+     */
+    private fun holdBusy(s: Socket, address: String, streamingTo: String) {
         busyRejected.incrementAndGet()
-        log.add("client $address turned away: busy streaming to ${current.get()?.address}")
         onChange()
+        if (extraSockets.size >= config.maxBusyHeld) {
+            closeQuietly(s)
+            log.add("client $address closed: busy streaming to $streamingTo")
+            return
+        }
+        log.add("client $address held without data: busy streaming to $streamingTo")
         extraSockets.add(s)
         val t = spawn("rtltcp-busy") {
             try {
-                device.info?.let { s.getOutputStream().write(RtlTcp.header(it.tunerType, it.gainCount)) }
-                s.shutdownOutput()
-                // read what the client sent so closing does not reset the connection before it
-                // has read the header
-                s.soTimeout = BUSY_DRAIN_MS
-                val sink = ByteArray(256)
+                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.busyHoldMs)
                 val input = s.getInputStream()
-                while (input.read(sink) >= 0) Unit
+                val sink = ByteArray(256)
+                while (true) {
+                    val left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+                    if (left <= 0) break
+                    s.soTimeout = left.toInt().coerceAtLeast(1)
+                    if (input.read(sink) < 0) break
+                }
             } catch (_: IOException) {
-                // gone already
+                // timeout or gone
             } finally {
                 closeQuietly(s)
                 extraSockets.remove(s)
@@ -276,6 +323,8 @@ internal class ClientServer(
     private fun writerLoop(s: ClientSession, previousWriter: Thread?) {
         var reason = "disconnected"
         try {
+            // read commands from the start, so a client that goes away is noticed in every phase
+            if (spawn("rtltcp-commands") { commandLoop(s) } == null) return
             val info = device.awaitInfo(config.deviceWaitTimeoutMs) { s.isClosed || !active }
             if (info == null) {
                 if (!s.isClosed && active) {
@@ -286,21 +335,26 @@ internal class ClientServer(
             }
             val out = s.socket.getOutputStream()
             out.write(RtlTcp.header(info.tunerType, info.gainCount))
-            if (spawn("rtltcp-commands") { commandLoop(s) } == null) return
             // a discovery sweep disconnects right after the header: do not start the stick for it
             s.firstCommand.await(config.probeGraceMs, TimeUnit.MILLISECONDS)
             // the previous client's writer must not take samples from the queue any more
             previousWriter?.join(WRITER_HANDOVER_MS)
+            // samples in the queue before reading (re)starts for this client are not its own
+            val epoch = device.streamEpoch
             if (!s.activate()) return
             clientsServed.incrementAndGet()
             device.clientConnected()
             onChange()
+            while (active && !s.isClosed && device.streamEpoch == epoch) {
+                Thread.sleep(EPOCH_POLL_MS)
+            }
             val buf = ByteArray(WRITE_CHUNK)
             while (active && !s.isClosed) {
                 val n = queue.read(buf, 0, buf.size, QUEUE_POLL_MS)
                 if (n <= 0) continue
                 s.writeStartedNanos = System.nanoTime()
                 out.write(buf, 0, n)
+                s.lastProgressNanos = System.nanoTime()
                 s.writeStartedNanos = 0L
                 s.bytesSent.addAndGet(n.toLong())
             }
@@ -352,7 +406,7 @@ internal class ClientServer(
                     s.address, reason, seconds, s.bytesSent.get() / 1e6, dropped,
                 )
             } else {
-                "client ${s.address} left after the header ($reason)"
+                "client ${s.address} left before streaming ($reason)"
             },
         )
         onChange()
@@ -372,7 +426,7 @@ internal class ClientServer(
         const val BACKLOG = 16
         const val WRITE_CHUNK = 64 * 1024
         const val QUEUE_POLL_MS = 100L
-        const val BUSY_DRAIN_MS = 1_000
+        const val EPOCH_POLL_MS = 10L
         const val WRITER_HANDOVER_MS = 1_000L
         const val ACCEPT_ERROR_PAUSE_MS = 200L
         const val RATE_WINDOW_NANOS = 1_000_000_000L

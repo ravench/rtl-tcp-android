@@ -70,16 +70,18 @@ class ServerEngine(
         if (!clientsEnded) log.add("some client threads did not end in time")
         if (!deviceEnded) log.add("the stick did not close in time")
         log.add("server stopped")
-        _status.value = buildStatus(r).copy(
-            running = false,
-            listening = false,
-            startedAtMs = null,
-            client = null,
-            deviceState = DeviceState.Stopped,
-            actualFrequency = null,
-            actualSampleRate = null,
-            actualGain = null,
-        )
+        synchronized(_status) {
+            _status.value = buildStatus(r).copy(
+                running = false,
+                listening = false,
+                startedAtMs = null,
+                client = null,
+                deviceState = DeviceState.Stopped,
+                actualFrequency = null,
+                actualSampleRate = null,
+                actualGain = null,
+            )
+        }
     }
 
     /** USB attach, detach or permission granted: look for the stick again now. */
@@ -97,6 +99,7 @@ class ServerEngine(
             try {
                 val now = System.nanoTime()
                 r.device.checkStall(now)
+                r.device.collectDrops()
                 r.clients.tick(now)
                 if (now - lastPublish >= TimeUnit.MILLISECONDS.toNanos(r.config.statusIntervalMs)) {
                     lastPublish = now
@@ -108,11 +111,11 @@ class ServerEngine(
         }
     }
 
+    /** Built and published under one lock, so an older snapshot never replaces a newer one. */
     private fun publish(r: Run) {
         if (run !== r) return
-        val s = buildStatus(r)
         synchronized(_status) {
-            if (run === r) _status.value = s
+            if (run === r) _status.value = buildStatus(r)
         }
     }
 
@@ -156,7 +159,8 @@ class ServerEngine(
     }
 
     private companion object {
-        const val STOP_TIMEOUT_MS = 5_000L
+        // long enough for a hanging stick: cancel timeout, lost-cancel wait and close
+        const val STOP_TIMEOUT_MS = 15_000L
         const val MIN_TICK_MS = 10L
         const val MAX_TICK_MS = 100L
     }

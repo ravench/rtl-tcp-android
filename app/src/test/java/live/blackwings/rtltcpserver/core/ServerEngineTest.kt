@@ -95,8 +95,8 @@ class ServerEngineTest {
         waitFor("stick ready") { status.deviceState == DeviceState.Ready }
         assertEquals(
             listOf(
-                Command(CommandCode.SAMPLE_RATE, 2_048_000),
                 Command(CommandCode.FREQUENCY, 433_920_000),
+                Command(CommandCode.SAMPLE_RATE, 2_048_000),
                 Command(CommandCode.GAIN_MODE, 1),
                 Command(CommandCode.GAIN, 300),
                 Command(CommandCode.BIAS_TEE, 0),

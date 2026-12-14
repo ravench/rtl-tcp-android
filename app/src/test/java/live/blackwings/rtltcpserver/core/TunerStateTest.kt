@@ -14,8 +14,8 @@ class TunerStateTest {
         val s = TunerState.initial(100_000_000, 1_920_000, null)
         assertEquals(
             listOf(
-                cmd(CommandCode.SAMPLE_RATE, 1_920_000),
                 cmd(CommandCode.FREQUENCY, 100_000_000),
+                cmd(CommandCode.SAMPLE_RATE, 1_920_000),
                 cmd(CommandCode.GAIN_MODE, 0),
                 cmd(CommandCode.BIAS_TEE, 0),
             ),
@@ -29,8 +29,8 @@ class TunerStateTest {
         assertTrue(s.gainManual)
         assertEquals(
             listOf(
-                cmd(CommandCode.SAMPLE_RATE, 2_400_000),
                 cmd(CommandCode.FREQUENCY, 100_000_000),
+                cmd(CommandCode.SAMPLE_RATE, 2_400_000),
                 cmd(CommandCode.GAIN_MODE, 1),
                 cmd(CommandCode.GAIN, 296),
                 cmd(CommandCode.BIAS_TEE, 0),
@@ -64,12 +64,12 @@ class TunerStateTest {
         assertEquals(
             listOf(
                 cmd(CommandCode.RTL_XTAL, 28_800_100),
+                cmd(CommandCode.FREQUENCY, 3_500_000_000L.toInt()),
                 cmd(CommandCode.SAMPLE_RATE, 2_048_000),
                 cmd(CommandCode.FREQ_CORRECTION, -2),
                 cmd(CommandCode.TEST_MODE, 1),
                 cmd(CommandCode.DIRECT_SAMPLING, 2),
                 cmd(CommandCode.OFFSET_TUNING, 1),
-                cmd(CommandCode.FREQUENCY, 3_500_000_000L.toInt()),
                 cmd(CommandCode.GAIN_MODE, 1),
                 cmd(CommandCode.GAIN, 400),
                 cmd(CommandCode.IF_GAIN, Command.ifGainValue(1, 30)),

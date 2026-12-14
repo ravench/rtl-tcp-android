@@ -52,18 +52,22 @@ data class TunerState(
 
     /**
      * Commands that bring a freshly opened stick into this state, in a safe order: crystals,
-     * sample rate, correction and sampling modes before the frequency, then gains. Settings
+     * frequency, sample rate, correction and sampling modes (they retune by themselves), then
+     * gains. Settings
      * still at the stick's defaults are skipped; rate, frequency and gain mode are always sent.
      */
     fun replayCommands(): List<Command> = buildList {
         rtlXtal?.let { add(Command(CommandCode.RTL_XTAL, it.toInt())) }
         tunerXtal?.let { add(Command(CommandCode.TUNER_XTAL, it.toInt())) }
+        // frequency before the rate: the rtl-sdr-blog fork retunes to the current frequency
+        // inside set_sample_rate, which on a fresh stick is 0 Hz (briefly direct sampling,
+        // "PLL not locked"). Correction, sampling modes and offset tuning retune themselves.
+        add(Command(CommandCode.FREQUENCY, frequency.toInt()))
         add(Command(CommandCode.SAMPLE_RATE, sampleRate))
         if (ppm != 0) add(Command(CommandCode.FREQ_CORRECTION, ppm))
         if (testMode) add(Command(CommandCode.TEST_MODE, 1))
         if (directSampling != 0) add(Command(CommandCode.DIRECT_SAMPLING, directSampling))
         if (offsetTuning) add(Command(CommandCode.OFFSET_TUNING, 1))
-        add(Command(CommandCode.FREQUENCY, frequency.toInt()))
         add(Command(CommandCode.GAIN_MODE, if (gainManual) 1 else 0))
         if (gainManual) {
             when {

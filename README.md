@@ -1,0 +1,171 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+# RTL-TCP Server
+
+An Android app that turns a phone (or tablet, or TV box) with an RTL-SDR USB stick into an
+`rtl_tcp` server: SDR programs on other computers on the same network connect to it and
+receive the raw I/Q samples, exactly as from `rtl_tcp` on a PC.
+
+The main goal is reliability: the server should keep working for hours with the screen off,
+survive clients that come and go, and recover from USB trouble without anyone touching the
+phone.
+
+## What it does to stay up
+
+- **Keeps listening.** The listening socket stays open as long as the server runs. When a
+  client leaves (closes, resets or vanishes), the server is ready for the next one at once; no
+  restart needed. If the port cannot be bound, it retries with backoff and shows why.
+- **One client at a time.** While one client streams, a further connection gets the 12 byte
+  header and is closed right away ("busy"); it never disturbs the streaming client. A discovery
+  sweep that connects, reads the header and disconnects does not even start the stick.
+- **A slow client cannot block anything.** USB reading, sending to the client and applying the
+  client's commands run on separate threads. Between USB and the network is a 16 MiB buffer
+  (about 3.5 s at 2.4 MS/s); when the client reads too slowly, the oldest samples are dropped
+  (whole I/Q pairs) and counted. A client that reads nothing for 15 s is disconnected so a new
+  one can connect.
+- **USB errors are repaired while the client stays connected.** If reading fails or no samples
+  arrive for 3 s, the stick is closed, opened again (backoff 0.5 s, 1 s, 2 s, then every 5 s,
+  at once when a stick is plugged in), the client's settings (frequency, rate, gains, ...) are
+  restored, and the same TCP connection continues. This also covers pulling the stick out and
+  plugging it back in.
+- **Settings survive.** As with `rtl_tcp`, the tuner settings a client sets are kept while the
+  server runs and applied to the stick whenever it is (re)opened. The bias tee is always
+  switched explicitly (off unless asked for) after opening, so a stick left powered by another
+  app does not keep DC on the antenna.
+- **Android does not put it to sleep.** A foreground service with a notification runs the
+  server; it holds a partial wake lock and a Wi-Fi lock while running. The app offers the
+  exemption from battery optimisation. "Start on boot" starts the server after a reboot, and an
+  app update resumes a running server.
+- **Clients find it.** The server announces itself with DNS-SD (mDNS) as `_rtl_tcp._tcp`.
+
+## Supported sticks
+
+All sticks librtlsdr knows (the RTL2832U id list of librtlsdr: generic RTL2832U/RTL2838
+sticks, many DVB-T dongles), with the tuners E4000, FC0012, FC0013, FC2580, R820T/R820T2 and
+R828D. The library is the RTL-SDR Blog fork of librtlsdr, so the RTL-SDR Blog V4 is supported
+as well.
+
+## Requirements
+
+- Android 7.0 (API 24) or newer with USB host support (USB OTG).
+- A USB OTG adapter or cable, or a USB-C stick/adapter. A powered USB hub is recommended: many
+  phones supply little current, and the stick draws more with the bias tee on.
+- Wi-Fi (or Ethernet) on the same network as the clients.
+
+## Building
+
+- JDK 17
+- Android SDK with platform 36 and build tools, NDK 27.0.12077973, CMake 3.22.1
+  (`sdkmanager "platforms;android-36" "ndk;27.0.12077973" "cmake;3.22.1"`)
+- Point `ANDROID_HOME` (or `local.properties` with `sdk.dir=...`) at the SDK.
+
+```
+./gradlew assembleDebug
+```
+
+The APK is `app/build/outputs/apk/debug/app-debug.apk`. Tests and lint:
+`./gradlew testDebugUnitTest lintDebug`. `./gradlew assembleRelease` builds an unsigned,
+minified release APK.
+
+The native part (libusb, librtlsdr and a small JNI layer) is built from source by Gradle; see
+[THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Using it
+
+1. Plug in the stick. Android asks whether to open RTL-TCP Server for it; tick "always" so the
+   permission is remembered (also after re-plugging and rebooting).
+2. Switch the server on. The screen shows the address to connect to, e.g. `192.168.1.20:1234`.
+3. Allow the app to run without battery restrictions when it asks.
+
+### PocketSpectra
+
+PocketSpectra finds the server by itself in its server search, either through the DNS-SD
+announcement (`_rtl_tcp._tcp`) or through its address sweep on port 1234. Both only look inside
+the same private /24 network as the phone running PocketSpectra. Otherwise enter
+`address:port` by hand.
+
+### Other clients
+
+Any `rtl_tcp` client works. Use the address and port shown in the app:
+
+- SDR++: source "RTL-TCP", host and port.
+- GQRX / gr-osmosdr: device string `rtl_tcp=192.168.1.20:1234`.
+- SDR#: source "RTL-SDR (TCP)", host and port.
+- `rtl_power`-like tools and scripts that speak the `rtl_tcp` protocol.
+
+## Protocol
+
+As librtlsdr's `rtl_tcp`: on connect the server sends 12 bytes, `RTL0`, the tuner type and the
+number of gain steps (both uint32 big endian), then unsigned 8 bit I/Q samples. Commands from
+the client are 5 bytes (1 byte code, uint32 big endian value):
+
+| Code | Command |
+|---|---|
+| 0x01 | centre frequency (Hz) |
+| 0x02 | sample rate (Hz) |
+| 0x03 | gain mode (0 auto, 1 manual) |
+| 0x04 | tuner gain (tenths of dB) |
+| 0x05 | frequency correction (ppm) |
+| 0x06 | IF gain (stage in the high 16 bits, tenths of dB in the low 16) |
+| 0x07 | test mode |
+| 0x08 | RTL AGC |
+| 0x09 | direct sampling (0 off, 1 I, 2 Q) |
+| 0x0a | offset tuning |
+| 0x0b | RTL crystal frequency |
+| 0x0c | tuner crystal frequency |
+| 0x0d | tuner gain by index |
+| 0x0e | bias tee |
+
+Unknown codes are logged and ignored. Every command and its result appears in the app's log.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| `INTERNET` | Needed for any socket, also on the local network. The app makes no outgoing connections. |
+| `ACCESS_NETWORK_STATE` | Notice network changes to update the addresses and the announcement. |
+| `CHANGE_WIFI_MULTICAST_STATE` | Android 14+ requires one of a short list of permissions for a "connected device" foreground service before a USB permission exists (e.g. at boot); this is the one that fits mDNS. |
+| `WAKE_LOCK` | Keep the CPU and Wi-Fi awake while the server runs. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Run the server as a foreground service for a USB device. |
+| `POST_NOTIFICATIONS` | Show the ongoing notification (Android 13+). The server also runs without it. |
+| `RECEIVE_BOOT_COMPLETED` | "Start on boot" and resuming after an app update. |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Ask for the exemption from battery optimisation; without it Android may cut the network while the screen is off. |
+
+USB access is granted per stick through Android's own dialog.
+
+## Privacy
+
+No analytics, no tracking, no ads, no accounts. The app makes no connections to the internet.
+It only listens on its TCP port and announces that port on the local network with mDNS.
+
+## Not tested yet
+
+Nothing below has been checked on a real phone with a real stick. Each item stays on this list
+until someone has tried it and noted the result here.
+
+- [ ] Streaming with the screen off for 30 minutes
+- [ ] Client disconnect and reconnect
+- [ ] Unplugging and re-plugging the stick while a client is connected
+- [ ] Sample rate change right after connecting
+- [ ] 1.92 MS/s and 2.4 MS/s without dropped samples on good Wi-Fi
+- [ ] Stick on a USB dock or hub
+- [ ] RTL-SDR Blog V4 stick
+- [ ] Start on boot
+- [ ] Behaviour under battery saver
+- [ ] Wi-Fi lock behaviour on Android 14 and newer (see below)
+
+## Known limits
+
+- One streaming client at a time, as with `rtl_tcp`.
+- No authentication and no encryption, as in `rtl_tcp` itself: anyone who can reach the port
+  can receive the samples and retune the stick. Use it on trusted networks only.
+- Wi-Fi power save: from Android 14 the high-performance Wi-Fi lock is mapped to the
+  low-latency lock, which only acts while the screen is on. With the screen off, Wi-Fi may
+  enter power save and the throughput may drop.
+- Phones that kill background apps aggressively may need further vendor-specific settings
+  ("autostart", "app launch") besides the battery exemption.
+
+## Licence
+
+GPL-2.0-or-later, see [LICENSE](LICENSE). Third-party code (libusb, LGPL-2.1-or-later;
+librtlsdr from the rtl-sdr-blog fork, GPL-2.0-or-later) is listed in
+[THIRD_PARTY.md](THIRD_PARTY.md).

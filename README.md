@@ -30,14 +30,35 @@ phone.
   (whole I/Q pairs) and counted, together with any samples the USB driver layer had to drop.
   A client that stops reading entirely is disconnected once a single write to it has been
   stuck for 15 s. A new client never gets samples captured before it connected.
-- **USB errors are repaired while the client stays connected.** If reading fails or no samples
-  arrive for 3 s, the stick is closed, opened again (backoff 0.5 s, 1 s, 2 s, then every 5 s,
-  at once when a stick is plugged in), the client's settings (frequency, rate, gains, ...) are
-  restored, and the same TCP connection continues. This also covers pulling the stick out and
-  plugging it back in, as long as the client itself tolerates the silence: PocketSpectra, for
-  example, gives up after 5 s without data and reconnects, which the server handles as a new
-  client. A client that connects before a stick was ever found waits up to 2 s for it and is
-  then closed without a header.
+- **USB errors are repaired while the client stays connected.** If reading fails, the stick
+  is closed, opened again (backoff 0.5 s, 1 s, 2 s, then every 5 s, at once when a stick is
+  plugged in), the client's settings (frequency, rate, gains, ...) are restored, and the same TCP
+  connection continues. This also covers pulling the stick out and plugging it back in, as long
+  as the client itself tolerates the silence: PocketSpectra, for example, gives up after 5 s
+  without data and reconnects, which the server handles as a new client. A client that connects
+  before a stick was ever found waits up to 2 s for it and is then closed without a header.
+- **A stick that delivers no samples is walked through a recovery ladder.** Every time reading
+  starts, the app first clears a halt on the stick's bulk endpoint and resets the stick's
+  FIFO (harmless when nothing is wrong; nothing else ever clears such a halt, and closing and
+  reopening the stick does not). If no samples arrive for 3 s while streaming (the log line
+  then lists what the USB layer saw: transfers completed, empty, stalled, ...), or the
+  endpoint cannot be prepared at all, the read is stopped and:
+  1. the USB interface is selected again and reading restarts at once, without closing the
+     stick;
+  2. if it stays silent, the USB device is reset, the stick is closed (normally, not
+     abandoned) and opened again with a fresh USB connection, and the settings are restored.
+
+  Once samples flow again for about a second, the ladder starts from the beginning next time.
+  When both steps failed, the screen and the notification say "re-plug it", and the device
+  reset is retried after 10 s, 30 s and then every 60 s; plugging a USB device in or out or a
+  new client connecting tries again at once. A client that stays connected gets samples as
+  soon as an attempt works. A device reset can make Android report the stick as detached and
+  attached again, sometimes with a new permission request. The native library writes a
+  summary per read and its own messages to logcat (tags `rtltcpserver` and `libusb`).
+
+  On the first test phone (Android 10, R820T stick behind a powered USB-C hub) a stick that
+  stayed silent after a client reconnected quickly at 2.4 MS/s was seen; only a re-plug helped
+  then. Whether this ladder clears that state is not known yet.
 - **Settings survive.** As with `rtl_tcp`, the tuner settings a client sets are kept while the
   server runs and applied to the stick whenever it is (re)opened. The bias tee is always
   switched explicitly (off unless asked for) after opening, so a stick left powered by another
@@ -108,6 +129,14 @@ Any `rtl_tcp` client works. Use the address and port shown in the app:
 - SDR#: source "RTL-SDR (TCP)", host and port.
 - `rtl_power`-like tools and scripts that speak the `rtl_tcp` protocol.
 
+## USB transfer size
+
+Each USB transfer holds about 30 ms of samples: twice the sample rate times 0.03 s, rounded
+down to a multiple of 512 bytes and kept between 16 KiB and 64 KiB. At 240 kS/s that is
+16 KiB (34 ms), at 1.92 MS/s and above 64 KiB. Larger transfers at low rates made the stream
+arrive in bursts (one 64 KiB block every 137 ms at 240 kS/s). The size is chosen each time
+reading starts.
+
 ## Protocol
 
 As librtlsdr's `rtl_tcp`: on connect the server sends 12 bytes, `RTL0`, the tuner type and the
@@ -170,6 +199,8 @@ until someone has tried it and noted the result here.
 - [ ] Busy behaviour with PocketSpectra (second client sees no server, first keeps streaming)
 - [ ] Behaviour under battery saver
 - [ ] Wi-Fi lock behaviour on Android 14 and newer (see below)
+- [ ] Recovery ladder: does any step get a silent stick delivering again without a re-plug
+- [ ] Smoother stream at 240 kS/s with the smaller transfers
 
 ## Known limits
 

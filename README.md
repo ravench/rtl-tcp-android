@@ -38,11 +38,12 @@ phone.
   without data and reconnects, which the server handles as a new client. A client that connects
   before a stick was ever found waits up to 2 s for it and is then closed without a header.
 - **A stick that delivers no samples is walked through a recovery ladder.** Every time reading
-  starts, the app first clears a halt on the stick's bulk endpoint and resets the stick's
-  FIFO (harmless when nothing is wrong; nothing else ever clears such a halt, and closing and
-  reopening the stick does not). If no samples arrive for 3 s while streaming (the log line
-  then lists what the USB layer saw: transfers completed, empty, stalled, ...), or the
-  endpoint cannot be prepared at all, the read is stopped and:
+  starts, the app first selects the stick's USB interface again, clears a halt on its bulk
+  endpoint and resets its FIFO (harmless when nothing is wrong; nothing else ever clears such
+  a halt, and closing and reopening the stick does not). If the first samples of a read do not
+  arrive within 0.8 s, or later no samples arrive for 3 s (the log line then lists what the
+  USB layer saw: transfers completed, empty, stalled, ...), or the endpoint cannot be prepared
+  at all, the read is stopped and:
   1. the USB interface is selected again and reading restarts at once, without closing the
      stick;
   2. if it stays silent, the USB device is reset, the stick is closed (normally, not
@@ -56,9 +57,12 @@ phone.
   attached again, sometimes with a new permission request. The native library writes a
   summary per read and its own messages to logcat (tags `rtltcpserver` and `libusb`).
 
-  On the first test phone (Android 10, R820T stick behind a powered USB-C hub) a stick that
-  stayed silent after a client reconnected quickly at 2.4 MS/s was seen; only a re-plug helped
-  then. Whether this ladder clears that state is not known yet.
+  On the first test phone (Android 10, R820T stick behind a powered USB-C hub) a read sometimes
+  started silent: about one in ten immediate reconnects and once after a rate change. Selecting
+  the USB interface again (step 1) brought the samples back every time; the device reset has
+  never been needed so far. Since then every read starts with that step, and a silent start
+  is caught by the 0.8 s start timeout, so the connected client keeps its connection (most
+  clients wait 5 s for data); that version has not been on the phone yet.
 - **Settings survive.** As with `rtl_tcp`, the tuner settings a client sets are kept while the
   server runs and applied to the stick whenever it is (re)opened. The bias tee is always
   switched explicitly (off unless asked for) after opening, so a stick left powered by another
@@ -71,6 +75,12 @@ phone.
   notification "tap to start"). "Start on boot" starts the server after a reboot, once the
   phone has been unlocked for the first time (the app is not direct-boot aware). An app update
   resumes a running server.
+- **Doze.** On a charger or a powered dock Android does not enter Doze. On battery with the
+  screen off it does after a while, and then only the exemption from battery optimisation
+  keeps the network up for the app. The log records Doze and battery saver changes, and the
+  screen and the notification say when the phone has no network address ("Wi-Fi is off or
+  Android suspended it"). On the test phone a forced deep Doze cut Wi-Fi; the client dropped,
+  and the server carried on by itself once the network was back.
 - **Clients find it.** The server announces itself with DNS-SD (mDNS) as `_rtl_tcp._tcp`.
 
 ## Supported sticks
@@ -184,22 +194,29 @@ It only listens on its TCP port and announces that port on the local network wit
 
 ## Not tested yet
 
-Nothing below has been checked on a real phone with a real stick. Each item stays on this list
-until someone has tried it and noted the result here.
+Each item stays open until someone has tried it on a real phone and noted the result here.
+Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
+
+- [x] Client disconnect and reconnect (next client streaming 50–152 ms after a hard kill of the previous one)
+- [x] Sample rate change right after connecting (30 of 30 connections)
+- [x] 1.92 MS/s and 2.4 MS/s without dropped samples on good Wi-Fi (10 min and 2 × 3 min, 0 dropped)
+- [x] Screen off for 10 minutes while streaming
+- [x] Stick on a USB hub (powered USB-C hub)
+- [x] Busy behaviour (second client gets 0 bytes and is closed after about 1 s, first undisturbed)
+- [x] Recovery by selecting the USB interface again (brought a silent stick back every time)
+
+Still open:
 
 - [ ] Streaming with the screen off for 30 minutes
-- [ ] Client disconnect and reconnect
 - [ ] Unplugging and re-plugging the stick while a client is connected
-- [ ] Sample rate change right after connecting
-- [ ] 1.92 MS/s and 2.4 MS/s without dropped samples on good Wi-Fi
-- [ ] Stick on a USB dock or hub
 - [ ] RTL-SDR Blog V4 stick
 - [ ] Start on boot (after the first unlock)
 - [ ] Restart after Android killed the app, with and without the battery exemption
-- [ ] Busy behaviour with PocketSpectra (second client sees no server, first keeps streaming)
 - [ ] Behaviour under battery saver
 - [ ] Wi-Fi lock behaviour on Android 14 and newer (see below)
-- [ ] Recovery ladder: does any step get a silent stick delivering again without a re-plug
+- [ ] The device-reset step of the recovery and the long retry delays (never triggered so far)
+- [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting
+- [ ] Busy behaviour as seen by PocketSpectra's server search
 - [ ] Smoother stream at 240 kS/s with the smaller transfers
 
 ## Known limits

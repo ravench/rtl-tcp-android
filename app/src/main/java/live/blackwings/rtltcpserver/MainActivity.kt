@@ -101,6 +101,8 @@ class MainActivity : ComponentActivity() {
         val addresses by runtime.addresses.collectAsStateWithLifecycle()
         val discoveryName by runtime.discoveryName.collectAsStateWithLifecycle()
         val problem by runtime.serviceProblem.collectAsStateWithLifecycle()
+        val idle by runtime.deviceIdle.collectAsStateWithLifecycle()
+        val powerSave by runtime.powerSave.collectAsStateWithLifecycle()
         var exempt by remember { mutableStateOf(batteryExempt()) }
         var settings by remember { mutableStateOf(store.load()) }
         LifecycleResumeEffect(Unit) {
@@ -143,6 +145,7 @@ class MainActivity : ComponentActivity() {
                 discoveryName = discoveryName,
                 serviceProblem = problem,
                 batteryExempt = exempt,
+                powerRestricted = idle || powerSave,
                 settings = settings,
                 versionName = remember { versionName() },
             ),

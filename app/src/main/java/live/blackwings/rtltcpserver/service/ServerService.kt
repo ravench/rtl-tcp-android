@@ -149,6 +149,8 @@ class ServerService : Service() {
         registerReceivers()
         registerNetworkCallback()
         runtime.refreshAddresses()
+        if (runtime.addresses.value.isEmpty()) runtime.log.add(NO_NETWORK_LOG)
+        updatePowerState(logChanges = false)
         val config = store.load().toConfig()
         val engine = runtime.engine
         runtime.control.execute { engine.start(config) }
@@ -249,12 +251,44 @@ class ServerService : Service() {
         // not exported: the USB broadcasts come from the system, the permission result from our
         // own PendingIntent; no other app may poke the server
         ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        // Doze and battery saver: system broadcasts, only for the log and the on-screen hint
+        val powerFilter = IntentFilter().apply {
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, powerReceiver, powerFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
+    }
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = updatePowerState(logChanges = true)
+    }
+
+    private fun updatePowerState(logChanges: Boolean) {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        val idle = pm.isDeviceIdleMode
+        val save = pm.isPowerSaveMode
+        if (logChanges) {
+            if (idle != runtime.deviceIdle.value) {
+                runtime.log.add(if (idle) "Android entered Doze (deep sleep)" else "Android left Doze")
+            }
+            if (save != runtime.powerSave.value) {
+                runtime.log.add(if (save) "battery saver on" else "battery saver off")
+            }
+        } else {
+            if (idle) runtime.log.add("Android is in Doze (deep sleep)")
+            if (save) runtime.log.add("battery saver is on")
+        }
+        runtime.setPowerState(idle, save)
     }
 
     private fun unregisterReceivers() {
         if (!receiverRegistered) return
         receiverRegistered = false
+        try {
+            unregisterReceiver(powerReceiver)
+        } catch (_: Exception) {
+        }
         try {
             unregisterReceiver(usbReceiver)
         } catch (_: Exception) {
@@ -266,8 +300,15 @@ class ServerService : Service() {
     private val networkChanged = Runnable {
         val before = runtime.addresses.value
         runtime.refreshAddresses()
-        if (runtime.addresses.value != before) {
-            runtime.log.add("network addresses: ${runtime.addresses.value.joinToString().ifEmpty { "none" }}")
+        val now = runtime.addresses.value
+        if (now != before) {
+            runtime.log.add(
+                when {
+                    now.isEmpty() -> NO_NETWORK_LOG
+                    before.isEmpty() -> "network is back: ${now.joinToString()}"
+                    else -> "network addresses: ${now.joinToString()}"
+                },
+            )
             // announce again on the new network (or retry a failed announcement now)
             nsd.networkChanged()
         }
@@ -361,6 +402,7 @@ class ServerService : Service() {
         private const val PROBLEM_CHANNEL_ID = "problems"
         private const val PROBLEM_NOTIFICATION_ID = 2
         private const val NETWORK_SETTLE_MS = 1_000L
+        private const val NO_NETWORK_LOG = "No network — Wi-Fi is off or Android suspended it"
 
         /** Starts (or resumes) the server; false if Android did not allow it (logged). */
         fun start(context: Context): Boolean = try {

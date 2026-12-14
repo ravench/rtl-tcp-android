@@ -34,6 +34,19 @@ class ServerRuntime private constructor(context: Context) {
     /** The DNS-SD name as registered (null while not announced). */
     val discoveryName: StateFlow<String?> = _discoveryName.asStateFlow()
 
+    private val _deviceIdle = MutableStateFlow(false)
+    /** Android is in Doze (deep idle); kept up to date while the service runs. */
+    val deviceIdle: StateFlow<Boolean> = _deviceIdle.asStateFlow()
+
+    private val _powerSave = MutableStateFlow(false)
+    /** Battery saver is on; kept up to date while the service runs. */
+    val powerSave: StateFlow<Boolean> = _powerSave.asStateFlow()
+
+    fun setPowerState(idle: Boolean, powerSave: Boolean) {
+        _deviceIdle.value = idle
+        _powerSave.value = powerSave
+    }
+
     private val _serviceProblem = MutableStateFlow<String?>(null)
     /** Why the service could not start (e.g. not allowed from the background); null if fine. */
     val serviceProblem: StateFlow<String?> = _serviceProblem.asStateFlow()

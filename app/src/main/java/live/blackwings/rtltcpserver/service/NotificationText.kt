@@ -22,6 +22,9 @@ sealed interface NotificationState {
     /** All recovery steps failed (still retried in the background): the user should re-plug. */
     data object NoSamples : NotificationState
 
+    /** No usable network address: Wi-Fi is off or Android suspended it (e.g. in Doze). */
+    data object NoNetwork : NotificationState
+
     /** [address] null: no network address known. */
     data class Listening(val address: String?, val port: Int) : NotificationState
 
@@ -32,6 +35,9 @@ sealed interface NotificationState {
         fun of(status: ServerStatus, addresses: List<String>): NotificationState {
             if (!status.running) return Stopped
             if (status.bindError != null) return PortError(status.port)
+            if (status.client == null && addresses.isEmpty() && status.bindAddress?.startsWith("127.") != true) {
+                return NoNetwork
+            }
             when (status.deviceState) {
                 DeviceState.NeedPermission -> return NeedPermission
                 DeviceState.Absent -> return NoStick

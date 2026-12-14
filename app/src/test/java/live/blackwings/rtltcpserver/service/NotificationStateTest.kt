@@ -19,7 +19,17 @@ class NotificationStateTest {
     fun states() {
         assertEquals(NotificationState.Stopped, NotificationState.of(ServerStatus(), addresses))
         assertEquals(NotificationState.Listening("192.168.1.20", 1234), NotificationState.of(running, addresses))
-        assertEquals(NotificationState.Listening(null, 1234), NotificationState.of(running, emptyList()))
+        assertEquals(NotificationState.NoNetwork, NotificationState.of(running, emptyList()))
+        // bound to loopback, no network is needed
+        assertEquals(
+            NotificationState.Listening("127.0.0.1", 1234),
+            NotificationState.of(running.copy(bindAddress = "127.0.0.1"), emptyList()),
+        )
+        // a streaming client says more than a momentary lack of addresses
+        assertEquals(
+            NotificationState.Streaming("192.168.1.33", 1_920_000),
+            NotificationState.of(running.copy(deviceState = DeviceState.Streaming, client = client()), emptyList()),
+        )
         assertEquals(
             NotificationState.Listening("10.0.0.5", 1234),
             NotificationState.of(running.copy(bindAddress = "10.0.0.5"), addresses),

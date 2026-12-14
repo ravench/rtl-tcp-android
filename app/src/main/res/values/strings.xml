@@ -32,7 +32,8 @@
     <!-- server section -->
     <string name="section_server">Server</string>
     <string name="label_addresses">Address</string>
-    <string name="no_addresses">No network address. Connect to Wi-Fi.</string>
+    <string name="no_network">No network — Wi-Fi is off or Android suspended it</string>
+    <string name="doze_hint">Android is in Doze (deep sleep) or battery saver, and this app is not exempt from battery optimisation: this is why the network may stop.</string>
     <string name="label_bind_error">Problem</string>
     <string name="label_discovery">Announced as</string>
     <string name="not_announced">Not announced</string>

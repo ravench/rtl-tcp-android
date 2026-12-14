@@ -63,6 +63,8 @@ data class ScreenState(
     val discoveryName: String?,
     val serviceProblem: String?,
     val batteryExempt: Boolean,
+    /** Doze or battery saver is active. */
+    val powerRestricted: Boolean,
     val settings: ServerSettings,
     val versionName: String,
 )
@@ -182,10 +184,17 @@ private fun ServerSection(state: ScreenState) {
         val addresses = NetAddresses.listening(state.addresses, st.bindAddress, st.port)
         Field(
             stringResource(R.string.label_addresses),
-            if (addresses.isEmpty()) stringResource(R.string.no_addresses) else addresses.joinToString("\n"),
+            if (addresses.isEmpty()) stringResource(R.string.no_network) else addresses.joinToString("\n"),
             selectable = true,
         )
         st.bindError?.let { Field(stringResource(R.string.label_bind_error), it) }
+        if (state.powerRestricted && !state.batteryExempt) {
+            Text(
+                stringResource(R.string.doze_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (st.running) {
             Field(stringResource(R.string.label_discovery), state.discoveryName ?: stringResource(R.string.not_announced))
             val c = st.client

@@ -1,0 +1,197 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+rtl-sdr-blog V1.4.1: add rtlsdr_open_fd() (open from an Android usbfs fd via
+libusb_wrap_sys_device) and rtlsdr_mark_lost(); rtlsdr_open() and
+rtlsdr_open_fd() share the post-open tail in rtlsdr_open_common().
+Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream).
+
+--- a/include/rtl-sdr.h
++++ b/include/rtl-sdr.h
+@@ -69,8 +69,31 @@
+ 
+ RTLSDR_API int rtlsdr_open(rtlsdr_dev_t **dev, uint32_t index);
+ 
++/*!
++ * Open a device from an already opened usbfs file descriptor (e.g. Android's
++ * UsbDeviceConnection.getFileDescriptor()), without device enumeration.
++ * The fd is not closed by rtlsdr_close() and must stay open until it returns.
++ *
++ * \param dev receives the device handle
++ * \param fd open usbfs file descriptor of the device
++ * \return 0 on success
++ */
++RTLSDR_API int rtlsdr_open_fd(rtlsdr_dev_t **dev, int fd);
++
+ RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
+ 
++/*!
++ * Tell the library that the device is gone or hangs: rtlsdr_read_async()
++ * stops right after cancelling its transfers and rtlsdr_close() skips the
++ * register writes (and the wait for the async state) that would only run
++ * into USB timeouts. Call rtlsdr_cancel_async() afterwards to stop a running
++ * rtlsdr_read_async().
++ *
++ * \param dev the device handle given by rtlsdr_open() or rtlsdr_open_fd()
++ * \return 0 on success
++ */
++RTLSDR_API int rtlsdr_mark_lost(rtlsdr_dev_t *dev);
++
+ /* configuration functions */
+ 
+ /*!
+--- a/src/librtlsdr.c
++++ b/src/librtlsdr.c
+@@ -1497,7 +1497,11 @@
+ 
+ 	return 0;
+ }
++
+ 
++/* Everything after the device handle is open; shared by rtlsdr_open()
++ * and rtlsdr_open_fd(). Does not free dev on failure. */
++static int rtlsdr_open_common(rtlsdr_dev_t *dev);
+ 
+ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+ {
+@@ -1508,9 +1512,7 @@
+ 	libusb_device *device = NULL;
+ 	uint32_t device_count = 0;
+ 	struct libusb_device_descriptor dd;
+-	uint8_t reg;
+ 	ssize_t cnt;
+-	uint8_t buf[EEPROM_SIZE];
+ 
+ 	dev = malloc(sizeof(rtlsdr_dev_t));
+ 	if (NULL == dev)
+@@ -1560,7 +1562,92 @@
+ 	}
+ 
+ 	libusb_free_device_list(list, 1);
++
++	r = rtlsdr_open_common(dev);
++	if (r < 0)
++		goto err;
++
++	*out_dev = dev;
++
++	return 0;
++err:
++	if (dev) {
++		if (dev->devh)
++			libusb_close(dev->devh);
+ 
++		if (dev->ctx)
++			libusb_exit(dev->ctx);
++
++		free(dev);
++	}
++
++	return r;
++}
++
++/*
++ * Open a device from an already opened usbfs file descriptor, e.g. the one
++ * returned by Android's UsbDeviceConnection.getFileDescriptor(). No device
++ * enumeration takes place. The fd stays owned by the caller: it is not
++ * closed by rtlsdr_close() and must stay open until rtlsdr_close() returns.
++ */
++int rtlsdr_open_fd(rtlsdr_dev_t **out_dev, int fd)
++{
++	int r;
++	rtlsdr_dev_t *dev = NULL;
++
++	if (!out_dev || fd < 0)
++		return -1;
++
++	dev = malloc(sizeof(rtlsdr_dev_t));
++	if (NULL == dev)
++		return -ENOMEM;
++
++	memset(dev, 0, sizeof(rtlsdr_dev_t));
++	memcpy(dev->fir, fir_default, sizeof(fir_default));
++
++	/* no enumeration (not permitted on Android), applies to all
++	 * libusb contexts created from now on */
++	libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
++
++	r = libusb_init(&dev->ctx);
++	if (r < 0) {
++		free(dev);
++		return -1;
++	}
++
++	dev->dev_lost = 1;
++
++	r = libusb_wrap_sys_device(dev->ctx, (intptr_t)fd, &dev->devh);
++	if (r < 0 || !dev->devh) {
++		fprintf(stderr, "libusb_wrap_sys_device error %d\n", r);
++		if (r >= 0)
++			r = -1;
++		goto err;
++	}
++
++	r = rtlsdr_open_common(dev);
++	if (r < 0)
++		goto err;
++
++	*out_dev = dev;
++
++	return 0;
++err:
++	if (dev->devh)
++		libusb_close(dev->devh);
++
++	libusb_exit(dev->ctx);
++	free(dev);
++
++	return r;
++}
++
++static int rtlsdr_open_common(rtlsdr_dev_t *dev)
++{
++	int r = 0;
++	uint8_t reg;
++	uint8_t buf[EEPROM_SIZE];
++
+ 	if (libusb_kernel_driver_active(dev->devh, 0) == 1) {
+ 		dev->driver_active = 1;
+ 
+@@ -1710,21 +1797,27 @@
+ 
+ 	rtlsdr_set_i2c_repeater(dev, 0);
+ 
+-	*out_dev = dev;
+-
+ 	return 0;
+ err:
+-	if (dev) {
+-		if (dev->devh)
+-			libusb_close(dev->devh);
++	/* upstream returned r == 0 here when detaching the kernel driver failed */
++	return r < 0 ? r : -1;
++}
+ 
+-		if (dev->ctx)
+-			libusb_exit(dev->ctx);
+-
+-		free(dev);
+-	}
++/*
++ * The caller knows the device is gone or hangs. rtlsdr_read_async() then
++ * stops after cancelling its transfers instead of waiting for them, and
++ * rtlsdr_close() skips waiting for the async state and the register writes
++ * of rtlsdr_deinit_baseband() that would only run into USB timeouts.
++ * Call rtlsdr_cancel_async() afterwards to stop a running rtlsdr_read_async().
++ */
++int rtlsdr_mark_lost(rtlsdr_dev_t *dev)
++{
++	if (!dev)
++		return -1;
+ 
+-	return r;
++	dev->dev_lost = 1;
++
++	return 0;
+ }
+ 
+ int rtlsdr_close(rtlsdr_dev_t *dev)

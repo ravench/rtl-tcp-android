@@ -1,0 +1,72 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+# Third-party code
+
+The native library `librtltcpserver.so` is built from `app/src/main/cpp/` and
+the vendored sources below (see `app/src/main/cpp/CMakeLists.txt`). Both are
+linked statically.
+
+| Component | Upstream | Version | Licence | Vendored in | Changes |
+|---|---|---|---|---|---|
+| libusb | https://github.com/libusb/libusb | tag `v1.0.30`, commit `87a55632db62c9bdc58cd31d3ccfa673f1bb017f` | `LGPL-2.1-or-later` | `third_party/libusb/` | none |
+| rtl-sdr-blog (librtlsdr) | https://github.com/rtlsdrblog/rtl-sdr-blog | tag `V1.4.1`, commit `67d4a4ed54e964be128a69c05bf95625a16c52d2` | `GPL-2.0-or-later` | `third_party/rtl-sdr-blog/` | `third_party/patches/rtl-sdr-blog-android-fd.patch` |
+
+## libusb
+
+Vendored: `libusb/` core (`core.c`, `descriptor.c`, `hotplug.c`, `io.c`,
+`sync.c`, `strerror.c` and their headers), the Linux/POSIX backend from
+`libusb/os/` (`linux_usbfs.*`, `linux_netlink.c`, `events_posix.*`,
+`threads_posix.*`), `android/config.h`, `COPYING`, `AUTHORS`, `README`.
+Left out: docs, tests, examples, Xcode/msvc projects, build system files and
+all other OS backends.
+
+Used through `libusb_wrap_sys_device()` with `LIBUSB_OPTION_NO_DEVICE_DISCOVERY`,
+so the file descriptor from Android's `UsbDeviceConnection` is used directly.
+libusb does not close a wrapped fd.
+
+## rtl-sdr-blog
+
+The RTL-SDR Blog fork of osmocom rtl-sdr; chosen because it is a superset of
+upstream that also supports the RTL-SDR Blog V4 (R828D) stick.
+
+Vendored: `src/librtlsdr.c`, `src/tuner_*.c`, `include/*.h`, `COPYING`,
+`AUTHORS`, `README`. The command set of the app's rtl_tcp server follows the
+`src/rtl_tcp.c` of the same commit (not vendored).
+
+Pinned to the release tag `V1.4.1`. At the time of vendoring, master
+(`81c394da3c97542734d16899d8b34c2fb62d76ba`) was only ahead by a new
+`rtlsdr_get_pll_locked()` getter and documentation changes, nothing the
+rtl_tcp command set uses.
+
+Changes (`third_party/patches/rtl-sdr-blog-android-fd.patch`):
+
+- `rtlsdr_open_fd(rtlsdr_dev_t **dev, int fd)`: opens the stick from a usbfs
+  file descriptor (`libusb_wrap_sys_device`, no device discovery).
+- `rtlsdr_open()` and `rtlsdr_open_fd()` share everything after the USB open
+  (kernel driver check, claiming the interface, dummy write/reset, baseband
+  init, tuner probing, Blog V4 detection, bias tee from EEPROM, tuner init)
+  in a new static `rtlsdr_open_common()`. When detaching the kernel driver
+  fails, open now returns -1 instead of 0.
+- `rtlsdr_mark_lost(rtlsdr_dev_t *dev)`: sets `dev_lost`, so that
+  `rtlsdr_read_async()` stops right after cancelling its transfers and
+  `rtlsdr_close()` skips the wait for the async state and the register writes
+  of `rtlsdr_deinit_baseband()`.
+
+Build options (as in the fork's own CMake): `rtlsdr_STATIC` for the static
+library and `DETACH_KERNEL_DRIVER=1` (its `-DDETACH_KERNEL_DRIVER=ON`).
+
+## Updating
+
+1. `git clone` both repositories and check out the new release tag
+   (`git ls-remote --tags <url>` lists them).
+2. Replace the vendored files listed above with the new versions (same file
+   set; for libusb check `android/jni/libusb.mk` for new source files and add
+   them to `CMakeLists.txt`).
+3. Apply the patch to the fresh rtl-sdr-blog tree:
+   `patch -p1 -d third_party/rtl-sdr-blog < third_party/patches/rtl-sdr-blog-android-fd.patch`,
+   resolve any rejects, then regenerate the patch with `diff -u` of
+   `include/rtl-sdr.h` and `src/librtlsdr.c` against the unpatched upstream
+   files.
+4. Compare the new `src/rtl_tcp.c` command switch with
+   `app/src/main/cpp/rtl_jni.c` (`command`) and update both the code and the
+   command list comment there.
+5. Update the versions and commit hashes in this file.

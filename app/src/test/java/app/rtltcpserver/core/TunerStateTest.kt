@@ -17,6 +17,7 @@ class TunerStateTest {
                 cmd(CommandCode.SAMPLE_RATE, 1_920_000),
                 cmd(CommandCode.FREQUENCY, 100_000_000),
                 cmd(CommandCode.GAIN_MODE, 0),
+                cmd(CommandCode.BIAS_TEE, 0),
             ),
             s.replayCommands(),
         )
@@ -32,6 +33,7 @@ class TunerStateTest {
                 cmd(CommandCode.FREQUENCY, 100_000_000),
                 cmd(CommandCode.GAIN_MODE, 1),
                 cmd(CommandCode.GAIN, 296),
+                cmd(CommandCode.BIAS_TEE, 0),
             ),
             s.replayCommands(),
         )
@@ -102,6 +104,7 @@ class TunerStateTest {
         val s = TunerState()
             .apply(cmd(CommandCode.BIAS_TEE, 1)).apply(cmd(CommandCode.BIAS_TEE, 0))
             .apply(cmd(CommandCode.DIRECT_SAMPLING, 1)).apply(cmd(CommandCode.DIRECT_SAMPLING, 0))
-        assertEquals(3, s.replayCommands().size)
+        assertEquals(4, s.replayCommands().size)
+        assertEquals(cmd(CommandCode.BIAS_TEE, 0), s.replayCommands().last())
     }
 }

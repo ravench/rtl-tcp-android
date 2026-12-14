@@ -75,7 +75,9 @@ data class TunerState(
             add(Command(CommandCode.IF_GAIN, Command.ifGainValue(stage, g)))
         }
         if (agc) add(Command(CommandCode.AGC_MODE, 1))
-        if (biasTee) add(Command(CommandCode.BIAS_TEE, 1))
+        // always sent: a stick left with the bias tee on by another app would otherwise keep
+        // DC on the antenna input, which can damage whatever is connected there
+        add(Command(CommandCode.BIAS_TEE, if (biasTee) 1 else 0))
     }
 
     /** Short summary for the log. */

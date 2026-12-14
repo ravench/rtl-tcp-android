@@ -38,6 +38,14 @@ interface SdrDevice {
     /** The stick is known to be gone or hanging; make cancel and close quick. */
     fun markLost()
 
+    /**
+     * Releases the stick. The engine calls it only after [readSamples] has returned, except
+     * when the reader hangs: then it calls [markLost], gives up waiting after a timeout and
+     * calls close while [readSamples] may still be running on the abandoned reader thread.
+     * An implementation must handle that case without freeing anything the running read still
+     * uses (if need be by leaking it), may block for a few seconds, and must make every later
+     * call fail instead of touching freed resources.
+     */
     fun close()
 }
 

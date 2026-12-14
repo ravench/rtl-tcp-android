@@ -93,6 +93,7 @@ class ServerEngineTest {
                 Command(CommandCode.FREQUENCY, 433_920_000),
                 Command(CommandCode.GAIN_MODE, 1),
                 Command(CommandCode.GAIN, 300),
+                Command(CommandCode.BIAS_TEE, 0),
             ),
             provider.last.commands.toList(),
         )
@@ -108,7 +109,7 @@ class ServerEngineTest {
         c.send(CommandCode.GAIN_MODE, 1)
         c.send(CommandCode.GAIN, 496)
         c.send(CommandCode.BIAS_TEE, 1)
-        waitFor("commands applied") { provider.last.commandsWith(CommandCode.BIAS_TEE).isNotEmpty() }
+        waitFor("commands applied") { provider.last.commands.contains(Command(CommandCode.BIAS_TEE, 1)) }
         val d = provider.last
         assertTrue(d.commands.contains(Command(CommandCode.FREQUENCY, 1_090_000_000)))
         assertTrue(d.commands.contains(Command(CommandCode.GAIN, 496)))

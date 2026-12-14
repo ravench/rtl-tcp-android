@@ -7,6 +7,10 @@
     <uses-feature
         android:name="android.hardware.usb.host"
         android:required="true" />
+    <!-- implied by CHANGE_WIFI_MULTICAST_STATE; Ethernet (e.g. on TV boxes) works as well -->
+    <uses-feature
+        android:name="android.hardware.wifi"
+        android:required="false" />
 
     <!-- the TCP server socket (Java sockets need it even for the local network) -->
     <uses-permission android:name="android.permission.INTERNET" />

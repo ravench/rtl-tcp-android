@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Antenna mast with radio waves, kept inside the 66 dp safe zone of the 108 dp canvas -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- mast -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M52,48 L56,48 L62,80 L58,80 L54,58 L50,80 L46,80 Z" />
+    <!-- antenna tip -->
+    <path
+        android:fillColor="#FFFFC857"
+        android:pathData="M54,40 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+    <!-- inner waves -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M45,31 A13,13 0 0,0 45,49 M63,31 A13,13 0 0,1 63,49" />
+    <!-- outer waves -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M38,24 A22,22 0 0,0 38,56 M70,24 A22,22 0 0,1 70,56" />
+</vector>

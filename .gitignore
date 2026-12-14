@@ -1,0 +1,19 @@
+# Gradle and build outputs
+.gradle/
+build/
+/app/build/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+
+# Local configuration and signing (never commit)
+local.properties
+*.keystore
+*.jks
+keystore.properties
+
+# IDE and OS
+.idea/
+*.iml
+.DS_Store

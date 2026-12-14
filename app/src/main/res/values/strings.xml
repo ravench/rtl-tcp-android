@@ -15,6 +15,8 @@
     <string name="notif_listening_port">Listening on port %1$d · no client</string>
     <string name="notif_streaming">Streaming to %1$s · %2$s</string>
     <string name="notif_action_stop">Stop</string>
+    <string name="notification_channel_problems">Problems</string>
+    <string name="notif_restart_failed">Server could not restart in the background — tap to start</string>
     <string name="service_start_failed">Android did not allow the server to start (%1$s: %2$s). Open the app and start it there.</string>
 
     <!-- header -->
@@ -22,7 +24,7 @@
     <string name="server_switch_on">Stop the server</string>
     <string name="server_switch_off">Start the server</string>
     <string name="battery_title">Battery optimisation is on</string>
-    <string name="battery_text">Android may pause the app when the screen is off, which stops the stream. Allow the app to run without battery restrictions so the server keeps working in your pocket.</string>
+    <string name="battery_text">Android may pause the app when the screen is off, which stops the stream. Allow the app to run without battery restrictions so the server keeps working in your pocket. This is also what lets Android restart the server by itself after it had to close the app.</string>
     <string name="battery_button">Allow</string>
 
     <!-- server section -->

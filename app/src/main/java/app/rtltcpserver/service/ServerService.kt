@@ -102,12 +102,44 @@ class ServerService : Service() {
             buildNotification(first),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
         )
+        getSystemService(NotificationManager::class.java)?.cancel(PROBLEM_NOTIFICATION_ID)
         true
     } catch (e: Exception) {
-        // ForegroundServiceStartNotAllowedException (API 31+, started from the background) or
-        // SecurityException (API 34+, a precondition of the service type is missing)
+        // ForegroundServiceStartNotAllowedException (API 31+, e.g. a restart after Android
+        // killed the process, without the battery exemption) or SecurityException (API 34+, a
+        // precondition of the service type is missing)
         runtime.setServiceProblem(getString(R.string.service_start_failed, e.javaClass.simpleName, e.message ?: ""))
+        postProblemNotification()
         false
+    }
+
+    /** A plain notification that brings the user to the app, where starting is allowed. */
+    private fun postProblemNotification() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (!nm.areNotificationsEnabled()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(PROBLEM_CHANNEL_ID, getString(R.string.notification_channel_problems), NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this, 2,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(this, PROBLEM_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.notif_restart_failed))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(getString(R.string.notif_restart_failed)))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        try {
+            nm.notify(PROBLEM_NOTIFICATION_ID, n)
+        } catch (_: Exception) {
+            // not allowed: the problem is still in the app's log
+        }
     }
 
     private fun startServer() {
@@ -130,15 +162,10 @@ class ServerService : Service() {
         }
         s.launch {
             engine.status
-                .map { st ->
-                    if (st.running && st.listening) {
-                        NsdAnnouncer.Announcement(st.port, st.device?.tunerName, st.device?.gainCount)
-                    } else {
-                        null
-                    }
-                }
+                .map { st -> Triple(st.port.takeIf { st.running && st.listening }, st.device?.tunerName, st.device?.gainCount) }
                 .distinctUntilChanged()
-                .collect { nsd.update(it) }
+                // a change of the tuner alone only updates what the next registration sends
+                .collect { (port, tuner, gains) -> nsd.update(port, tuner, gains) }
         }
     }
 
@@ -241,11 +268,8 @@ class ServerService : Service() {
         runtime.refreshAddresses()
         if (runtime.addresses.value != before) {
             runtime.log.add("network addresses: ${runtime.addresses.value.joinToString().ifEmpty { "none" }}")
-            // announce again on the new network
-            val st = runtime.engine.status.value
-            if (st.running && st.listening) {
-                nsd.update(NsdAnnouncer.Announcement(st.port, st.device?.tunerName, st.device?.gainCount), force = true)
-            }
+            // announce again on the new network (or retry a failed announcement now)
+            nsd.networkChanged()
         }
     }
 
@@ -334,6 +358,8 @@ class ServerService : Service() {
         private const val ACTION_STOP = "app.rtltcpserver.STOP"
         private const val CHANNEL_ID = "server"
         private const val NOTIFICATION_ID = 1
+        private const val PROBLEM_CHANNEL_ID = "problems"
+        private const val PROBLEM_NOTIFICATION_ID = 2
         private const val NETWORK_SETTLE_MS = 1_000L
 
         /** Starts (or resumes) the server; false if Android did not allow it (logged). */

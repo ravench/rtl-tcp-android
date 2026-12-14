@@ -35,12 +35,14 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <android/log.h>
 
@@ -56,6 +58,93 @@
 
 /* Must match RtlSdrNative.UNKNOWN_COMMAND. */
 #define UNKNOWN_COMMAND (-1000)
+
+/* ------------------------------------------------- logging, JNI_OnLoad */
+
+/*
+ * librtlsdr reports everything with fprintf(stderr), which Android discards.
+ * fd 2 of the process is redirected into a pipe whose reader thread forwards
+ * it line by line to logcat (tag rtltcpserver). The write end is
+ * non-blocking: if the reader ever falls behind, output is dropped instead
+ * of blocking a USB thread. libusb itself logs to logcat (tag libusb) at
+ * warning level.
+ */
+static void *stderr_reader(void *arg)
+{
+	int fd = (int)(intptr_t)arg;
+	char buf[1024];
+	size_t used = 0, start, i;
+	ssize_t n;
+
+	for (;;) {
+		n = read(fd, buf + used, sizeof(buf) - 1 - used);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			break;
+		used += (size_t)n;
+
+		start = 0;
+		for (i = 0; i < used; i++) {
+			if (buf[i] != '\n')
+				continue;
+			buf[i] = '\0';
+			if (i > start)
+				__android_log_write(ANDROID_LOG_INFO, TAG, buf + start);
+			start = i + 1;
+		}
+		if (start > 0) {
+			memmove(buf, buf + start, used - start);
+			used -= start;
+		} else if (used == sizeof(buf) - 1) {
+			/* overlong line: emit what we have */
+			buf[used] = '\0';
+			__android_log_write(ANDROID_LOG_INFO, TAG, buf);
+			used = 0;
+		}
+	}
+	close(fd);
+	return NULL;
+}
+
+static void redirect_stderr_to_logcat(void)
+{
+	pthread_attr_t attr;
+	pthread_t thread;
+	int p[2];
+
+	if (pipe(p) < 0) {
+		LOGW("stderr redirect: pipe failed: %d", errno);
+		return;
+	}
+	fcntl(p[0], F_SETFD, FD_CLOEXEC);
+	fcntl(p[1], F_SETFD, FD_CLOEXEC);
+	fcntl(p[1], F_SETFL, fcntl(p[1], F_GETFL) | O_NONBLOCK);
+
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&thread, &attr, stderr_reader, (void *)(intptr_t)p[0]) != 0) {
+		pthread_attr_destroy(&attr);
+		LOGW("stderr redirect: no reader thread");
+		close(p[0]);
+		close(p[1]);
+		return;
+	}
+	pthread_attr_destroy(&attr);
+
+	setvbuf(stderr, NULL, _IONBF, 0);
+	if (dup2(p[1], STDERR_FILENO) < 0)
+		LOGW("stderr redirect: dup2 failed: %d", errno);
+	close(p[1]);
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm UNUSED, void *reserved UNUSED)
+{
+	redirect_stderr_to_logcat();
+	/* default for every libusb context created from now on */
+	libusb_set_option(NULL, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_WARNING);
+	return JNI_VERSION_1_6;
+}
 
 /* librtlsdr's DEFAULT_BUF_NUMBER, used when bufNum <= 0. */
 #define DEFAULT_BUF_NUMBER 15
@@ -575,4 +664,58 @@ Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_markLost(JNIEnv *env UNUSED, 
 
 	if (dev)
 		rtlsdr_mark_lost(dev);
+}
+
+/* ----------------------------------------------------- recovery, stats */
+
+/* rtlsdr_usb_recover(): step 1 clear halt + reset buffer, 2 SET_INTERFACE
+ * first, 3 USB port reset (close and reopen afterwards). Not during a read. */
+JNIEXPORT jint JNICALL
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_recover(JNIEnv *env UNUSED,
+							   jobject thiz UNUSED,
+							   jlong handle, jint step)
+{
+	rtlsdr_dev_t *dev = dev_of(handle);
+	int r;
+
+	if (!dev)
+		return -1;
+	r = rtlsdr_usb_recover(dev, step);
+	if (r < 0)
+		LOGE("recover step %d failed: %d", step, r);
+	else
+		__android_log_print(ANDROID_LOG_INFO, TAG, "recover step %d ok", step);
+	return r;
+}
+
+/* [completed, zeroLength, bytes, errors, timedOut, stall, overflow] of the
+ * current or last read; all 0 for a bad handle. */
+JNIEXPORT jlongArray JNICALL
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_readStats(JNIEnv *env,
+							     jobject thiz UNUSED,
+							     jlong handle)
+{
+	static const int order[] = {
+		RTLSDR_ASYNC_STAT_COMPLETED, RTLSDR_ASYNC_STAT_ZERO_LENGTH,
+		RTLSDR_ASYNC_STAT_BYTES, RTLSDR_ASYNC_STAT_ERROR,
+		RTLSDR_ASYNC_STAT_TIMED_OUT, RTLSDR_ASYNC_STAT_STALL,
+		RTLSDR_ASYNC_STAT_OVERFLOW,
+	};
+	enum { N = sizeof(order) / sizeof(order[0]) };
+	rtlsdr_dev_t *dev = dev_of(handle);
+	int64_t all[RTLSDR_ASYNC_STAT_COUNT];
+	jlong out[N];
+	jlongArray result;
+	int i;
+
+	memset(all, 0, sizeof(all));
+	if (dev)
+		rtlsdr_get_async_stats(dev, all, RTLSDR_ASYNC_STAT_COUNT);
+	for (i = 0; i < N; i++)
+		out[i] = (jlong)all[order[i]];
+
+	result = (*env)->NewLongArray(env, N);
+	if (result)
+		(*env)->SetLongArrayRegion(env, result, 0, N, out);
+	return result;
 }

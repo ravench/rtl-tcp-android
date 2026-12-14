@@ -71,6 +71,32 @@ Changes (`third_party/patches/rtl-sdr-blog-android-fd.patch`):
   - `rtlsdr_cancel_async()` also calls `libusb_interrupt_event_handler()`, so
     a blocked event loop wakes at once instead of after its 1 s poll timeout.
   - The flags use C11 `<stdatomic.h>`.
+- `rtlsdr_usb_recover(dev, step)`, only while no read is running:
+  - step 1: `libusb_clear_halt(0x81)` (resets the data toggle on host and
+    device), then the `rtlsdr_reset_buffer()` writes;
+  - step 2: `libusb_set_interface_alt_setting(0, 0)` first (the host
+    controller drops and re-adds the endpoint), then as step 1;
+  - step 3: `libusb_reset_device()` (USB port reset; libusb re-claims the
+    interface). The chip loses its configuration and the device is marked
+    lost, so it must be closed and opened again.
+  - Returns 0 or the first negative libusb code. Each sub-result goes to
+    stderr.
+- `rtlsdr_reset_buffer()` returns the error of its register writes instead
+  of always 0. It still does both writes.
+- Diagnostics:
+  - per-read transfer counters (completed, zero length, bytes, and one count
+    per non-completed status), updated atomically in the transfer callback
+    and readable from any thread with `rtlsdr_get_async_stats()`;
+  - a stderr line 1 s after the start of a read that has no data yet;
+  - a summary line on stderr when `rtlsdr_read_async()` returns.
+
+In the app, the JNI layer (`app/src/main/cpp/rtl_jni.c`) sets things up in
+`JNI_OnLoad`:
+- it redirects the process's stderr (fd 2) through a pipe to logcat (tag
+  `rtltcpserver`), so the messages of librtlsdr show up there;
+- it sets libusb's default log level to warning. With
+  `USE_SYSTEM_LOGGING_FACILITY` (in `android/config.h`), libusb writes its
+  own messages to logcat under the tag `libusb`.
 
 Build options (as in the fork's own CMake): `rtlsdr_STATIC` for the static
 library and `DETACH_KERNEL_DRIVER=1` (its `-DDETACH_KERNEL_DRIVER=ON`).

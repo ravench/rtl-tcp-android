@@ -7,11 +7,14 @@ rtlsdr_read_async() tracks which transfers are in flight and only returns
 (and frees them) once all are back, bounded to about 2 s after which the
 missing ones are leaked; it always leaves the async state INACTIVE.
 rtlsdr_cancel_async() wakes the event loop; rtlsdr_close() waits at most 1 s.
+rtlsdr_usb_recover() (clear halt / SET_INTERFACE / port reset),
+rtlsdr_get_async_stats() and read diagnostics on stderr;
+rtlsdr_reset_buffer() returns the error of its register writes.
 Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream).
 
 --- a/include/rtl-sdr.h
 +++ b/include/rtl-sdr.h
-@@ -69,8 +69,31 @@
+@@ -69,8 +69,73 @@
  
  RTLSDR_API int rtlsdr_open(rtlsdr_dev_t **dev, uint32_t index);
  
@@ -27,7 +30,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +RTLSDR_API int rtlsdr_open_fd(rtlsdr_dev_t **dev, int fd);
 +
  RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
- 
++
 +/*!
 + * Tell the library that the device is gone or hangs: rtlsdr_close() skips
 + * the register writes (and the wait for the async state) that would only run
@@ -40,10 +43,60 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 + */
 +RTLSDR_API int rtlsdr_mark_lost(rtlsdr_dev_t *dev);
 +
++/*!
++ * Recovery steps for a bulk endpoint (0x81) that delivers nothing. Call only
++ * while no rtlsdr_read_async() is running (returns -2 otherwise).
++ *   1: libusb_clear_halt(0x81) (resets the data toggle on both sides), then
++ *      the rtlsdr_reset_buffer() register writes. The device stays configured.
++ *   2: libusb_set_interface_alt_setting(0, 0) (the host controller drops and
++ *      re-adds the endpoint), then as step 1. The device stays configured.
++ *   3: libusb_reset_device() (USB port reset). libusb re-claims interface 0.
++ *      The chip loses its configuration and the device is marked lost:
++ *      close it and open it again.
++ *
++ * \param dev the device handle
++ * \param step 1, 2 or 3
++ * \return 0 on success or the first negative libusb error code
++ */
++RTLSDR_API int rtlsdr_usb_recover(rtlsdr_dev_t *dev, int step);
+ 
++/* indices of rtlsdr_get_async_stats() */
++enum rtlsdr_async_stat {
++	RTLSDR_ASYNC_STAT_COMPLETED = 0, /* transfers completed */
++	RTLSDR_ASYNC_STAT_ZERO_LENGTH,   /* of those, with zero length */
++	RTLSDR_ASYNC_STAT_BYTES,         /* bytes received */
++	RTLSDR_ASYNC_STAT_ERROR,         /* transfers ended LIBUSB_TRANSFER_ERROR */
++	RTLSDR_ASYNC_STAT_TIMED_OUT,     /* ... TIMED_OUT */
++	RTLSDR_ASYNC_STAT_CANCELLED,     /* ... CANCELLED */
++	RTLSDR_ASYNC_STAT_STALL,         /* ... STALL */
++	RTLSDR_ASYNC_STAT_NO_DEVICE,     /* ... NO_DEVICE */
++	RTLSDR_ASYNC_STAT_OVERFLOW,      /* ... OVERFLOW */
++	RTLSDR_ASYNC_STAT_COUNT
++};
++
++/*!
++ * Transfer statistics of the current or last rtlsdr_read_async() call (reset
++ * when it starts). Safe to call from any thread while the device is open.
++ *
++ * \param dev the device handle
++ * \param stats receives up to count values, indexed by enum rtlsdr_async_stat
++ * \param count size of stats
++ * \return number of values stored, or -1
++ */
++RTLSDR_API int rtlsdr_get_async_stats(rtlsdr_dev_t *dev, int64_t *stats, int count);
++
  /* configuration functions */
  
  /*!
-@@ -373,6 +396,15 @@
+@@ -341,6 +406,7 @@
+ 
+ /* streaming functions */
+ 
++/* returns 0, or the (negative) libusb error of the first failed write */
+ RTLSDR_API int rtlsdr_reset_buffer(rtlsdr_dev_t *dev);
+ 
+ RTLSDR_API int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read);
+@@ -373,6 +439,15 @@
   *		  should be a multiple of 16384 (URB size), set to 0
   *		  for default buffer length (16 * 32 * 512)
   * \return 0 on success
@@ -59,7 +112,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
   */
  RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
  				 rtlsdr_read_async_cb_t cb,
-@@ -382,6 +414,7 @@
+@@ -382,6 +457,7 @@
  
  /*!
   * Cancel all pending asynchronous operations on the device.
@@ -95,28 +148,30 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  struct rtlsdr_dev {
  	libusb_context *ctx;
  	struct libusb_device_handle *devh;
-@@ -93,6 +105,8 @@
+@@ -93,6 +105,11 @@
  	uint32_t xfer_buf_len;
  	struct libusb_transfer **xfer;
  	unsigned char **xfer_buf;
 +	struct rtlsdr_xfer_slot *xfer_slot;
 +	unsigned int xfer_leaked; /* transfers that never came back */
++	/* statistics of the current or last rtlsdr_read_async() call, updated
++	 * by _libusb_callback() on whichever thread handles events */
++	atomic_llong stat[RTLSDR_ASYNC_STAT_COUNT];
  	rtlsdr_read_async_cb_t cb;
  	void *cb_ctx;
  	enum rtlsdr_async_status async_status;
-@@ -1497,7 +1511,11 @@
- 
- 	return 0;
+@@ -1499,6 +1516,10 @@
  }
-+
+ 
  
 +/* Everything after the device handle is open; shared by rtlsdr_open()
 + * and rtlsdr_open_fd(). Does not free dev on failure. */
 +static int rtlsdr_open_common(rtlsdr_dev_t *dev);
- 
++
  int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
  {
-@@ -1508,9 +1526,7 @@
+ 	int r;
+@@ -1508,9 +1529,7 @@
  	libusb_device *device = NULL;
  	uint32_t device_count = 0;
  	struct libusb_device_descriptor dd;
@@ -126,7 +181,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  
  	dev = malloc(sizeof(rtlsdr_dev_t));
  	if (NULL == dev)
-@@ -1560,7 +1576,92 @@
+@@ -1560,7 +1579,92 @@
  	}
  
  	libusb_free_device_list(list, 1);
@@ -162,7 +217,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +{
 +	int r;
 +	rtlsdr_dev_t *dev = NULL;
- 
++
 +	if (!out_dev || fd < 0)
 +		return -1;
 +
@@ -176,7 +231,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +	/* no enumeration (not permitted on Android), applies to all
 +	 * libusb contexts created from now on */
 +	libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
-+
+ 
 +	r = libusb_init(&dev->ctx);
 +	if (r < 0) {
 +		free(dev);
@@ -219,7 +274,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  	if (libusb_kernel_driver_active(dev->devh, 0) == 1) {
  		dev->driver_active = 1;
  
-@@ -1710,21 +1811,28 @@
+@@ -1710,21 +1814,28 @@
  
  	rtlsdr_set_i2c_repeater(dev, 0);
  
@@ -236,6 +291,9 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  
 -		if (dev->ctx)
 -			libusb_exit(dev->ctx);
+-
+-		free(dev);
+-	}
 +/*
 + * The caller knows the device is gone or hangs. rtlsdr_close() then skips
 + * waiting for the async state and the register writes of
@@ -249,16 +307,14 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +	if (!dev)
 +		return -1;
  
--		free(dev);
--	}
-+	dev->dev_lost = 1;
- 
 -	return r;
++	dev->dev_lost = 1;
++
 +	return 0;
  }
  
  int rtlsdr_close(rtlsdr_dev_t *dev)
-@@ -1733,16 +1841,24 @@
+@@ -1733,16 +1844,24 @@
  		return -1;
  
  	if(!dev->dev_lost) {
@@ -286,7 +342,108 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  	}
  
  	libusb_release_interface(dev->devh, 0);
-@@ -1786,13 +1902,20 @@
+@@ -1767,15 +1886,98 @@
+ 
+ int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
+ {
++	int r, r2;
++
+ 	if (!dev)
+ 		return -1;
+ 
+-	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
+-	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
++	/* both writes in any case: a failed second one would leave EPA
++	 * stalled */
++	r = rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
++	r2 = rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
+ 
++	if (r < 0)
++		return r;
++	if (r2 < 0)
++		return r2;
++
+ 	return 0;
+ }
+ 
++/*
++ * Recovery steps for a bulk endpoint that delivers nothing. Only while no
++ * rtlsdr_read_async() is running.
++ *   1: clear halt of EP 0x81 (resets the data toggle on host and device),
++ *      then the rtlsdr_reset_buffer() writes
++ *   2: SET_INTERFACE 0/0 (the host controller drops and re-adds the
++ *      endpoint), then as step 1
++ *   3: USB port reset; the device must be closed and opened again afterwards
++ * Returns 0 or the first negative libusb code.
++ */
++int rtlsdr_usb_recover(rtlsdr_dev_t *dev, int step)
++{
++	int r, first = 0;
++
++	if (!dev)
++		return -1;
++
++	if (RTLSDR_INACTIVE != dev->async_status)
++		return -2;
++
++	if (step == 3) {
++		r = libusb_reset_device(dev->devh);
++		fprintf(stderr, "recover 3: reset_device: %d\n", r);
++		/* the chip lost its configuration (or the device is gone):
++		 * no register writes on close */
++		dev->dev_lost = 1;
++		return r < 0 ? r : 0;
++	}
++
++	if (step != 1 && step != 2)
++		return LIBUSB_ERROR_INVALID_PARAM;
++
++	if (step == 2) {
++		r = libusb_set_interface_alt_setting(dev->devh, 0, 0);
++		fprintf(stderr, "recover 2: set_interface_alt_setting: %d\n", r);
++		if (r < 0 && !first)
++			first = r;
++	}
++
++	r = libusb_clear_halt(dev->devh, 0x81);
++	fprintf(stderr, "recover %d: clear_halt: %d\n", step, r);
++	if (r < 0 && !first)
++		first = r;
++
++	r = rtlsdr_reset_buffer(dev);
++	fprintf(stderr, "recover %d: reset_buffer: %d\n", step, r);
++	if (r < 0 && !first)
++		first = r;
++
++	return first;
++}
++
++int rtlsdr_get_async_stats(rtlsdr_dev_t *dev, int64_t *stats, int count)
++{
++	int i;
++
++	if (!dev || !stats || count < 0)
++		return -1;
++
++	if (count > RTLSDR_ASYNC_STAT_COUNT)
++		count = RTLSDR_ASYNC_STAT_COUNT;
++
++	for (i = 0; i < count; i++)
++		stats[i] = atomic_load_explicit(&dev->stat[i],
++						memory_order_relaxed);
++
++	return count;
++}
++
++static void _rtlsdr_stat_add(rtlsdr_dev_t *dev, int which, long long n)
++{
++	atomic_fetch_add_explicit(&dev->stat[which], n, memory_order_relaxed);
++}
++
+ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
+ {
+ 	if (!dev)
+@@ -1786,13 +1988,47 @@
  
  static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  {
@@ -295,12 +452,40 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +	rtlsdr_dev_t *dev = slot->dev;
 +	int resubmitted = 0;
  
- 	if (LIBUSB_TRANSFER_COMPLETED == xfer->status) {
+-	if (LIBUSB_TRANSFER_COMPLETED == xfer->status) {
 -		if (dev->cb)
 -			dev->cb(xfer->buffer, xfer->actual_length, dev->cb_ctx);
-+		rtlsdr_read_async_cb_t cb = dev->cb;
++	switch (xfer->status) {
++	case LIBUSB_TRANSFER_COMPLETED:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_COMPLETED, 1);
++		if (xfer->actual_length == 0)
++			_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_ZERO_LENGTH, 1);
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_BYTES, xfer->actual_length);
++		break;
++	case LIBUSB_TRANSFER_ERROR:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_ERROR, 1);
++		break;
++	case LIBUSB_TRANSFER_TIMED_OUT:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_TIMED_OUT, 1);
++		break;
++	case LIBUSB_TRANSFER_CANCELLED:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_CANCELLED, 1);
++		break;
++	case LIBUSB_TRANSFER_STALL:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_STALL, 1);
++		break;
++	case LIBUSB_TRANSFER_NO_DEVICE:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_NO_DEVICE, 1);
++		break;
++	case LIBUSB_TRANSFER_OVERFLOW:
++		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_OVERFLOW, 1);
++		break;
++	}
  
 -		libusb_submit_transfer(xfer); /* resubmit transfer */
++	if (LIBUSB_TRANSFER_COMPLETED == xfer->status) {
++		rtlsdr_read_async_cb_t cb = dev->cb;
++
 +		if (cb)
 +			cb(xfer->buffer, xfer->actual_length, dev->cb_ctx);
 +
@@ -311,7 +496,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  		dev->xfer_errors = 0;
  	} else if (LIBUSB_TRANSFER_CANCELLED != xfer->status) {
  #ifndef _WIN32
-@@ -1810,6 +1933,10 @@
+@@ -1810,6 +2046,10 @@
  		}
  #endif
  	}
@@ -322,7 +507,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  }
  
  int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx)
-@@ -1827,9 +1954,23 @@
+@@ -1827,11 +2067,25 @@
  	if (!dev->xfer) {
  		dev->xfer = malloc(dev->xfer_buf_num *
  				   sizeof(struct libusb_transfer *));
@@ -331,8 +516,8 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  
  		for(i = 0; i < dev->xfer_buf_num; ++i)
  			dev->xfer[i] = libusb_alloc_transfer(0);
-+	}
-+
+ 	}
+ 
 +	if (!dev->xfer_slot) {
 +		dev->xfer_slot = calloc(dev->xfer_buf_num,
 +					sizeof(struct rtlsdr_xfer_slot));
@@ -343,10 +528,12 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +			dev->xfer_slot[i].dev = dev;
 +			atomic_init(&dev->xfer_slot[i].in_flight, 0);
 +		}
- 	}
- 
++	}
++
  	if (dev->xfer_buf)
-@@ -1895,15 +2036,32 @@
+ 		return -2;
+ 
+@@ -1895,15 +2149,32 @@
  	return 0;
  }
  
@@ -379,7 +566,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  			if (dev->xfer[i]) {
  				libusb_free_transfer(dev->xfer[i]);
  			}
-@@ -1915,6 +2073,8 @@
+@@ -1915,6 +2186,8 @@
  
  	if (dev->xfer_buf) {
  		for (i = 0; i < dev->xfer_buf_num; ++i) {
@@ -388,7 +575,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  			if (dev->xfer_buf[i]) {
  				if (dev->use_zerocopy) {
  #if defined (__linux__) && LIBUSB_API_VERSION >= 0x01000105
-@@ -1932,17 +2092,37 @@
+@@ -1932,17 +2205,38 @@
  		dev->xfer_buf = NULL;
  	}
  
@@ -422,7 +609,8 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +	unsigned int i, busy;
  	int r = 0;
 +	int leaked;
-+	long long deadline;
++	int reported = 0;
++	long long deadline, started;
  	struct timeval tv = { 1, 0 };
 -	struct timeval zerotv = { 0, 0 };
 -	enum rtlsdr_async_status next_status = RTLSDR_INACTIVE;
@@ -430,7 +618,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  
  	if (!dev)
  		return -1;
-@@ -1950,6 +2130,11 @@
+@@ -1950,6 +2244,15 @@
  	if (RTLSDR_INACTIVE != dev->async_status)
  		return -2;
  
@@ -439,10 +627,14 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +	if (dev->xfer_leaked)
 +		return -1;
 +
++	for (i = 0; i < RTLSDR_ASYNC_STAT_COUNT; i++)
++		atomic_store_explicit(&dev->stat[i], 0, memory_order_relaxed);
++	started = _rtlsdr_now_ms();
++
  	dev->async_status = RTLSDR_RUNNING;
  	dev->async_cancel = 0;
  
-@@ -1966,20 +2151,36 @@
+@@ -1966,20 +2269,36 @@
  	else
  		dev->xfer_buf_len = DEFAULT_BUF_LENGTH;
  
@@ -482,7 +674,7 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  			fprintf(stderr, "Failed to submit transfer %i\n"
  					"Please increase your allowed " 
  					"usbfs buffer size with the "
-@@ -1991,7 +2192,7 @@
+@@ -1991,7 +2310,7 @@
  		}
  	}
  
@@ -491,19 +683,12 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
  		r = libusb_handle_events_timeout_completed(dev->ctx, &tv,
  							   &dev->async_cancel);
  		if (r < 0) {
-@@ -2001,49 +2202,64 @@
+@@ -2001,49 +2320,88 @@
  			break;
  		}
  
 -		if (RTLSDR_CANCELING == dev->async_status) {
 -			next_status = RTLSDR_INACTIVE;
--
--			if (!dev->xfer)
--				break;
--
--			for(i = 0; i < dev->xfer_buf_num; ++i) {
--				if (!dev->xfer[i])
--					continue;
 +		/* every transfer has failed without being resubmitted */
 +		for (i = 0, busy = 0; i < dev->xfer_buf_num; ++i)
 +			busy += _rtlsdr_xfer_in_flight(dev, i) ? 1 : 0;
@@ -512,7 +697,29 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +			r = LIBUSB_ERROR_IO;
 +			break;
 +		}
+ 
+-			if (!dev->xfer)
+-				break;
++		if (!reported && _rtlsdr_now_ms() - started >= 1000) {
++			reported = 1;
++			if (atomic_load_explicit(&dev->stat[RTLSDR_ASYNC_STAT_BYTES],
++						 memory_order_relaxed) == 0)
++				fprintf(stderr, "read_async: no data yet after 1 s: "
++					"%u transfers in flight, %lld completed "
++					"empty\n", busy,
++					(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_ZERO_LENGTH]));
++		}
 +	}
+ 
+-			for(i = 0; i < dev->xfer_buf_num; ++i) {
+-				if (!dev->xfer[i])
+-					continue;
++	/* Stop: no callback resubmits from now on. Cancel whatever is still in
++	 * flight and handle events until all transfers are back (also when the
++	 * device is lost: the kernel then returns them with errors), so that
++	 * nothing is freed that libusb or the kernel still uses. */
++	dev->async_status = RTLSDR_CANCELING;
++	deadline = _rtlsdr_now_ms() + ASYNC_DRAIN_TIMEOUT_MS;
  
 -				if (LIBUSB_TRANSFER_CANCELLED !=
 -						dev->xfer[i]->status) {
@@ -527,18 +734,20 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 -									       &zerotv, NULL);
 -					if (r < 0)
 -						continue;
-+	/* Stop: no callback resubmits from now on. Cancel whatever is still in
-+	 * flight and handle events until all transfers are back (also when the
-+	 * device is lost: the kernel then returns them with errors), so that
-+	 * nothing is freed that libusb or the kernel still uses. */
-+	dev->async_status = RTLSDR_CANCELING;
-+	deadline = _rtlsdr_now_ms() + ASYNC_DRAIN_TIMEOUT_MS;
++	while (dev->xfer) {
++		int e;
  
 -					next_status = RTLSDR_CANCELING;
 -				}
 -			}
-+	while (dev->xfer) {
-+		int e;
++		for (i = 0, busy = 0; i < dev->xfer_buf_num; ++i) {
++			if (!_rtlsdr_xfer_in_flight(dev, i))
++				continue;
++			busy++;
++			/* LIBUSB_ERROR_NOT_FOUND if already cancelled or its
++			 * callback is running right now: fine */
++			libusb_cancel_transfer(dev->xfer[i]);
++		}
  
 -			if (dev->dev_lost || RTLSDR_INACTIVE == next_status) {
 -				/* handle any events that still need to
@@ -548,21 +757,9 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 -								       &zerotv, NULL);
 -				break;
 -			}
-+		for (i = 0, busy = 0; i < dev->xfer_buf_num; ++i) {
-+			if (!_rtlsdr_xfer_in_flight(dev, i))
-+				continue;
-+			busy++;
-+			/* LIBUSB_ERROR_NOT_FOUND if already cancelled or its
-+			 * callback is running right now: fine */
-+			libusb_cancel_transfer(dev->xfer[i]);
- 		}
--	}
- 
--	_rtlsdr_free_async_buffers(dev);
 +		if (!busy || _rtlsdr_now_ms() >= deadline)
 +			break;
- 
--	dev->async_status = next_status;
++
 +		e = libusb_handle_events_timeout_completed(dev->ctx, &drain_tv,
 +							   NULL);
 +		if (e < 0 && e != LIBUSB_ERROR_INTERRUPTED) {
@@ -571,9 +768,10 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +#else
 +			usleep(10000);
 +#endif
-+		}
-+	}
+ 		}
+ 	}
  
+-	_rtlsdr_free_async_buffers(dev);
 +	leaked = _rtlsdr_free_async_buffers(dev);
 +	if (leaked > 0) {
 +		fprintf(stderr, "%d transfers did not come back, leaking them\n",
@@ -586,13 +784,28 @@ Apply with: patch -p1 -d third_party/rtl-sdr-blog < this file (against upstream)
 +	} else if (dev->dev_lost && r >= 0) {
 +		r = LIBUSB_ERROR_NO_DEVICE;
 +	}
-+
+ 
+-	dev->async_status = next_status;
++	fprintf(stderr, "read_async done (%d) after %lld ms: %lld completed "
++		"(%lld empty), %lld bytes; error %lld, timed out %lld, "
++		"cancelled %lld, stall %lld, no device %lld, overflow %lld\n", r,
++		_rtlsdr_now_ms() - started,
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_COMPLETED]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_ZERO_LENGTH]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_BYTES]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_ERROR]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_TIMED_OUT]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_CANCELLED]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_STALL]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_NO_DEVICE]),
++		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_OVERFLOW]));
+ 
 +	dev->async_status = RTLSDR_INACTIVE;
 +
  	return r;
  }
  
-@@ -2056,6 +2272,8 @@
+@@ -2056,6 +2414,8 @@
  	if (RTLSDR_RUNNING == dev->async_status) {
  		dev->async_status = RTLSDR_CANCELING;
  		dev->async_cancel = 1;

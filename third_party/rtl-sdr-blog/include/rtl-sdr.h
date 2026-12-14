@@ -94,6 +94,48 @@ RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
  */
 RTLSDR_API int rtlsdr_mark_lost(rtlsdr_dev_t *dev);
 
+/*!
+ * Recovery steps for a bulk endpoint (0x81) that delivers nothing. Call only
+ * while no rtlsdr_read_async() is running (returns -2 otherwise).
+ *   1: libusb_clear_halt(0x81) (resets the data toggle on both sides), then
+ *      the rtlsdr_reset_buffer() register writes. The device stays configured.
+ *   2: libusb_set_interface_alt_setting(0, 0) (the host controller drops and
+ *      re-adds the endpoint), then as step 1. The device stays configured.
+ *   3: libusb_reset_device() (USB port reset). libusb re-claims interface 0.
+ *      The chip loses its configuration and the device is marked lost:
+ *      close it and open it again.
+ *
+ * \param dev the device handle
+ * \param step 1, 2 or 3
+ * \return 0 on success or the first negative libusb error code
+ */
+RTLSDR_API int rtlsdr_usb_recover(rtlsdr_dev_t *dev, int step);
+
+/* indices of rtlsdr_get_async_stats() */
+enum rtlsdr_async_stat {
+	RTLSDR_ASYNC_STAT_COMPLETED = 0, /* transfers completed */
+	RTLSDR_ASYNC_STAT_ZERO_LENGTH,   /* of those, with zero length */
+	RTLSDR_ASYNC_STAT_BYTES,         /* bytes received */
+	RTLSDR_ASYNC_STAT_ERROR,         /* transfers ended LIBUSB_TRANSFER_ERROR */
+	RTLSDR_ASYNC_STAT_TIMED_OUT,     /* ... TIMED_OUT */
+	RTLSDR_ASYNC_STAT_CANCELLED,     /* ... CANCELLED */
+	RTLSDR_ASYNC_STAT_STALL,         /* ... STALL */
+	RTLSDR_ASYNC_STAT_NO_DEVICE,     /* ... NO_DEVICE */
+	RTLSDR_ASYNC_STAT_OVERFLOW,      /* ... OVERFLOW */
+	RTLSDR_ASYNC_STAT_COUNT
+};
+
+/*!
+ * Transfer statistics of the current or last rtlsdr_read_async() call (reset
+ * when it starts). Safe to call from any thread while the device is open.
+ *
+ * \param dev the device handle
+ * \param stats receives up to count values, indexed by enum rtlsdr_async_stat
+ * \param count size of stats
+ * \return number of values stored, or -1
+ */
+RTLSDR_API int rtlsdr_get_async_stats(rtlsdr_dev_t *dev, int64_t *stats, int count);
+
 /* configuration functions */
 
 /*!
@@ -364,6 +406,7 @@ RTLSDR_API int rtlsdr_get_offset_tuning(rtlsdr_dev_t *dev);
 
 /* streaming functions */
 
+/* returns 0, or the (negative) libusb error of the first failed write */
 RTLSDR_API int rtlsdr_reset_buffer(rtlsdr_dev_t *dev);
 
 RTLSDR_API int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read);

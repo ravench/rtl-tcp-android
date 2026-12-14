@@ -107,6 +107,9 @@ struct rtlsdr_dev {
 	unsigned char **xfer_buf;
 	struct rtlsdr_xfer_slot *xfer_slot;
 	unsigned int xfer_leaked; /* transfers that never came back */
+	/* statistics of the current or last rtlsdr_read_async() call, updated
+	 * by _libusb_callback() on whichever thread handles events */
+	atomic_llong stat[RTLSDR_ASYNC_STAT_COUNT];
 	rtlsdr_read_async_cb_t cb;
 	void *cb_ctx;
 	enum rtlsdr_async_status async_status;
@@ -1883,13 +1886,96 @@ int rtlsdr_close(rtlsdr_dev_t *dev)
 
 int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
 {
+	int r, r2;
+
 	if (!dev)
 		return -1;
 
-	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
-	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
+	/* both writes in any case: a failed second one would leave EPA
+	 * stalled */
+	r = rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
+	r2 = rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
+
+	if (r < 0)
+		return r;
+	if (r2 < 0)
+		return r2;
 
 	return 0;
+}
+
+/*
+ * Recovery steps for a bulk endpoint that delivers nothing. Only while no
+ * rtlsdr_read_async() is running.
+ *   1: clear halt of EP 0x81 (resets the data toggle on host and device),
+ *      then the rtlsdr_reset_buffer() writes
+ *   2: SET_INTERFACE 0/0 (the host controller drops and re-adds the
+ *      endpoint), then as step 1
+ *   3: USB port reset; the device must be closed and opened again afterwards
+ * Returns 0 or the first negative libusb code.
+ */
+int rtlsdr_usb_recover(rtlsdr_dev_t *dev, int step)
+{
+	int r, first = 0;
+
+	if (!dev)
+		return -1;
+
+	if (RTLSDR_INACTIVE != dev->async_status)
+		return -2;
+
+	if (step == 3) {
+		r = libusb_reset_device(dev->devh);
+		fprintf(stderr, "recover 3: reset_device: %d\n", r);
+		/* the chip lost its configuration (or the device is gone):
+		 * no register writes on close */
+		dev->dev_lost = 1;
+		return r < 0 ? r : 0;
+	}
+
+	if (step != 1 && step != 2)
+		return LIBUSB_ERROR_INVALID_PARAM;
+
+	if (step == 2) {
+		r = libusb_set_interface_alt_setting(dev->devh, 0, 0);
+		fprintf(stderr, "recover 2: set_interface_alt_setting: %d\n", r);
+		if (r < 0 && !first)
+			first = r;
+	}
+
+	r = libusb_clear_halt(dev->devh, 0x81);
+	fprintf(stderr, "recover %d: clear_halt: %d\n", step, r);
+	if (r < 0 && !first)
+		first = r;
+
+	r = rtlsdr_reset_buffer(dev);
+	fprintf(stderr, "recover %d: reset_buffer: %d\n", step, r);
+	if (r < 0 && !first)
+		first = r;
+
+	return first;
+}
+
+int rtlsdr_get_async_stats(rtlsdr_dev_t *dev, int64_t *stats, int count)
+{
+	int i;
+
+	if (!dev || !stats || count < 0)
+		return -1;
+
+	if (count > RTLSDR_ASYNC_STAT_COUNT)
+		count = RTLSDR_ASYNC_STAT_COUNT;
+
+	for (i = 0; i < count; i++)
+		stats[i] = atomic_load_explicit(&dev->stat[i],
+						memory_order_relaxed);
+
+	return count;
+}
+
+static void _rtlsdr_stat_add(rtlsdr_dev_t *dev, int which, long long n)
+{
+	atomic_fetch_add_explicit(&dev->stat[which], n, memory_order_relaxed);
 }
 
 int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
@@ -1905,6 +1991,33 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 	struct rtlsdr_xfer_slot *slot = (struct rtlsdr_xfer_slot *)xfer->user_data;
 	rtlsdr_dev_t *dev = slot->dev;
 	int resubmitted = 0;
+
+	switch (xfer->status) {
+	case LIBUSB_TRANSFER_COMPLETED:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_COMPLETED, 1);
+		if (xfer->actual_length == 0)
+			_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_ZERO_LENGTH, 1);
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_BYTES, xfer->actual_length);
+		break;
+	case LIBUSB_TRANSFER_ERROR:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_ERROR, 1);
+		break;
+	case LIBUSB_TRANSFER_TIMED_OUT:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_TIMED_OUT, 1);
+		break;
+	case LIBUSB_TRANSFER_CANCELLED:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_CANCELLED, 1);
+		break;
+	case LIBUSB_TRANSFER_STALL:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_STALL, 1);
+		break;
+	case LIBUSB_TRANSFER_NO_DEVICE:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_NO_DEVICE, 1);
+		break;
+	case LIBUSB_TRANSFER_OVERFLOW:
+		_rtlsdr_stat_add(dev, RTLSDR_ASYNC_STAT_OVERFLOW, 1);
+		break;
+	}
 
 	if (LIBUSB_TRANSFER_COMPLETED == xfer->status) {
 		rtlsdr_read_async_cb_t cb = dev->cb;
@@ -2120,7 +2233,8 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	unsigned int i, busy;
 	int r = 0;
 	int leaked;
-	long long deadline;
+	int reported = 0;
+	long long deadline, started;
 	struct timeval tv = { 1, 0 };
 	struct timeval drain_tv = { 0, 100000 };
 
@@ -2134,6 +2248,10 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	 * be closed */
 	if (dev->xfer_leaked)
 		return -1;
+
+	for (i = 0; i < RTLSDR_ASYNC_STAT_COUNT; i++)
+		atomic_store_explicit(&dev->stat[i], 0, memory_order_relaxed);
+	started = _rtlsdr_now_ms();
 
 	dev->async_status = RTLSDR_RUNNING;
 	dev->async_cancel = 0;
@@ -2210,6 +2328,16 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 			r = LIBUSB_ERROR_IO;
 			break;
 		}
+
+		if (!reported && _rtlsdr_now_ms() - started >= 1000) {
+			reported = 1;
+			if (atomic_load_explicit(&dev->stat[RTLSDR_ASYNC_STAT_BYTES],
+						 memory_order_relaxed) == 0)
+				fprintf(stderr, "read_async: no data yet after 1 s: "
+					"%u transfers in flight, %lld completed "
+					"empty\n", busy,
+					(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_ZERO_LENGTH]));
+		}
 	}
 
 	/* Stop: no callback resubmits from now on. Cancel whatever is still in
@@ -2257,6 +2385,20 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	} else if (dev->dev_lost && r >= 0) {
 		r = LIBUSB_ERROR_NO_DEVICE;
 	}
+
+	fprintf(stderr, "read_async done (%d) after %lld ms: %lld completed "
+		"(%lld empty), %lld bytes; error %lld, timed out %lld, "
+		"cancelled %lld, stall %lld, no device %lld, overflow %lld\n", r,
+		_rtlsdr_now_ms() - started,
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_COMPLETED]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_ZERO_LENGTH]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_BYTES]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_ERROR]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_TIMED_OUT]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_CANCELLED]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_STALL]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_NO_DEVICE]),
+		(long long)atomic_load(&dev->stat[RTLSDR_ASYNC_STAT_OVERFLOW]));
 
 	dev->async_status = RTLSDR_INACTIVE;
 

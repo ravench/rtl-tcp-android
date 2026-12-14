@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Every push to main, every release tag and every pull request: debug and unsigned release
+# build (with the native library), unit tests and lint.
+# Actions are pinned to commits (the tag is in the comment); update both together.
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Android platform, NDK and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+      - name: Vendored librtlsdr matches upstream plus the patch
+        run: |
+          git clone --quiet https://github.com/rtlsdrblog/rtl-sdr-blog "$RUNNER_TEMP/rtl-sdr-blog"
+          git -C "$RUNNER_TEMP/rtl-sdr-blog" checkout --quiet 67d4a4ed54e964be128a69c05bf95625a16c52d2
+          git -C "$RUNNER_TEMP/rtl-sdr-blog" apply "$GITHUB_WORKSPACE/third_party/patches/rtl-sdr-blog-android-fd.patch"
+          diff -u "$RUNNER_TEMP/rtl-sdr-blog/src/librtlsdr.c" third_party/rtl-sdr-blog/src/librtlsdr.c
+          diff -u "$RUNNER_TEMP/rtl-sdr-blog/include/rtl-sdr.h" third_party/rtl-sdr-blog/include/rtl-sdr.h
+      - name: Build, unit tests and lint
+        # the runner's own ANDROID_NDK is the newest NDK of the image, not the one installed above
+        run: env -u ANDROID_NDK ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintDebug

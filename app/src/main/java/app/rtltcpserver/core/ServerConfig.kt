@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package app.rtltcpserver.core
+
+/** Everything [ServerEngine.start] needs. Timeouts are injectable so tests run fast. */
+data class ServerConfig(
+    /** TCP port; 0 = any free port (tests), the actual one is in [ServerStatus.port]. */
+    val port: Int = DEFAULT_PORT,
+    /** Address to listen on, e.g. "127.0.0.1"; null = all interfaces. */
+    val bindAddress: String? = null,
+    /** Hz. */
+    val startFrequency: Long = DEFAULT_FREQUENCY,
+    val startSampleRate: Int = DEFAULT_SAMPLE_RATE,
+    /** Tenths of dB; null = automatic gain. */
+    val startGain: Int? = null,
+    /** Bytes buffered between USB and the client before the oldest are dropped. */
+    val queueCapacity: Int = SampleQueue.DEFAULT_CAPACITY,
+    /** A client into which no byte could be written for this long is disconnected. */
+    val clientStallTimeoutMs: Long = 15_000,
+    /** No samples from the stick for this long while streaming counts as a USB error. */
+    val usbStallTimeoutMs: Long = 3_000,
+    /** How long a client waits for a stick that was never opened before it is closed. */
+    val deviceWaitTimeoutMs: Long = 5_000,
+    /**
+     * USB reading starts at a client's first command or after this delay, so a discovery
+     * sweep (connect, read the header, disconnect) does not touch the stick at all.
+     */
+    val probeGraceMs: Long = 250,
+    /** How long a cancelled USB read may take to return before the stick counts as hanging. */
+    val usbCancelTimeoutMs: Long = 2_000,
+    /** Retry delays for opening the stick and binding the port; the last one repeats. */
+    val backoffMs: List<Long> = DeviceStateMachine.DEFAULT_BACKOFF_MS,
+    /** Periodic status publication interval. */
+    val statusIntervalMs: Long = 500,
+) {
+    init {
+        require(port in 0..65535) { "port out of range: $port" }
+        require(backoffMs.isNotEmpty()) { "backoffMs must not be empty" }
+    }
+
+    companion object {
+        const val DEFAULT_PORT = 1234
+        const val DEFAULT_FREQUENCY = 100_000_000L
+        const val DEFAULT_SAMPLE_RATE = 1_920_000
+    }
+}

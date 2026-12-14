@@ -16,6 +16,12 @@ sealed interface NotificationState {
     data object NeedPermission : NotificationState
     data object StickError : NotificationState
 
+    /** The stick opens but delivers no samples; recovery [step] of 3 is being tried. */
+    data class Recovering(val step: Int) : NotificationState
+
+    /** All recovery steps failed (still retried in the background): the user should re-plug. */
+    data object NoSamples : NotificationState
+
     /** [address] null: no network address known. */
     data class Listening(val address: String?, val port: Int) : NotificationState
 
@@ -29,9 +35,11 @@ sealed interface NotificationState {
             when (status.deviceState) {
                 DeviceState.NeedPermission -> return NeedPermission
                 DeviceState.Absent -> return NoStick
-                DeviceState.Failed -> return StickError
                 else -> Unit
             }
+            if (status.recoveryExhausted) return NoSamples
+            if (status.recoveryStep > 0) return Recovering(status.recoveryStep)
+            if (status.deviceState == DeviceState.Failed) return StickError
             status.client?.let { return Streaming(hostOf(it.address), status.tuner.sampleRate) }
             if (!status.listening) return Starting
             val host = status.bindAddress?.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: addresses.firstOrNull()

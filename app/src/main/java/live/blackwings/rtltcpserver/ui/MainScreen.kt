@@ -276,6 +276,26 @@ private fun StickSection(state: ScreenState, actions: ScreenActions) {
             },
         )
         Field(stringResource(R.string.label_offset_tuning), onOff(t.offsetTuning))
+        if (st.recoveryStep > 0 || st.recoveryExhausted || st.failedRecoveries > 0) {
+            Field(
+                stringResource(R.string.label_recovery),
+                listOfNotNull(
+                    when {
+                        st.recoveryExhausted -> stringResource(R.string.recovery_exhausted)
+                        st.recoveryStep > 0 -> stringResource(R.string.recovery_step, st.recoveryStep)
+                        else -> null
+                    },
+                    st.failedRecoveries.takeIf { it > 0 }?.let { stringResource(R.string.recovery_failed_count, it) },
+                ).joinToString("\n"),
+            )
+        }
+        st.lastReadStats?.let {
+            Text(
+                stringResource(R.string.label_usb_stats) + ": " + it.describe(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

@@ -11,6 +11,8 @@
     <string name="notif_no_stick">No stick</string>
     <string name="notif_need_permission">USB permission needed — tap</string>
     <string name="notif_stick_error">Stick error, reopening</string>
+    <string name="notif_recovering">Stick is not delivering samples — recovery step %1$d of 2</string>
+    <string name="notif_no_samples">Stick does not deliver samples; re-plug it</string>
     <string name="notif_listening">Listening on %1$s:%2$d · no client</string>
     <string name="notif_listening_port">Listening on port %1$d · no client</string>
     <string name="notif_streaming">Streaming to %1$s · %2$s</string>
@@ -75,6 +77,11 @@
     <string name="off">Off</string>
     <string name="set_actual">%1$s (stick: %2$s)</string>
     <string name="unknown">—</string>
+    <string name="label_recovery">Recovery</string>
+    <string name="recovery_step">Step %1$d of 2 (no samples from the stick)</string>
+    <string name="recovery_exhausted">All steps tried; re-plug the stick (still retrying)</string>
+    <string name="recovery_failed_count">Failed recoveries: %1$d</string>
+    <string name="label_usb_stats">USB (last read)</string>
 
     <!-- stream section -->
     <string name="section_stream">Stream</string>

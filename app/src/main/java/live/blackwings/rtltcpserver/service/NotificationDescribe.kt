@@ -13,6 +13,8 @@ fun NotificationState.describe(res: Resources): String = when (this) {
     NotificationState.NoStick -> res.getString(R.string.notif_no_stick)
     NotificationState.NeedPermission -> res.getString(R.string.notif_need_permission)
     NotificationState.StickError -> res.getString(R.string.notif_stick_error)
+    is NotificationState.Recovering -> res.getString(R.string.notif_recovering, step)
+    NotificationState.NoSamples -> res.getString(R.string.notif_no_samples)
     is NotificationState.Listening ->
         if (address != null) res.getString(R.string.notif_listening, address, port)
         else res.getString(R.string.notif_listening_port, port)

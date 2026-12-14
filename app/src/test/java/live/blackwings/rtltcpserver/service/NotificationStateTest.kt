@@ -36,6 +36,19 @@ class NotificationStateTest {
         assertEquals(NotificationState.StickError, NotificationState.of(running.copy(deviceState = DeviceState.Failed, client = client()), addresses))
         assertEquals(NotificationState.PortError(1234), NotificationState.of(running.copy(listening = false, bindError = "in use"), addresses))
         assertEquals(NotificationState.Starting, NotificationState.of(running.copy(listening = false), addresses))
+        assertEquals(
+            NotificationState.Recovering(2),
+            NotificationState.of(running.copy(deviceState = DeviceState.Streaming, client = client(), recoveryStep = 2), addresses),
+        )
+        assertEquals(
+            NotificationState.NoSamples,
+            NotificationState.of(running.copy(deviceState = DeviceState.Failed, recoveryStep = 3, recoveryExhausted = true), addresses),
+        )
+        // a stick that is gone says so first
+        assertEquals(
+            NotificationState.NoStick,
+            NotificationState.of(running.copy(deviceState = DeviceState.Absent, recoveryStep = 1), addresses),
+        )
     }
 
     @Test

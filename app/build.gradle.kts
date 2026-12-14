@@ -6,12 +6,12 @@ plugins {
 }
 
 android {
-    namespace = "app.rtltcpserver"
+    namespace = "live.blackwings.rtltcpserver"
     compileSdk = 36
     ndkVersion = "27.0.12077973"
 
     defaultConfig {
-        applicationId = "app.rtltcpserver"
+        applicationId = "live.blackwings.rtltcpserver"
         minSdk = 24
         targetSdk = 36
         // Literals on purpose: F-Droid reads them from this file with regular expressions.

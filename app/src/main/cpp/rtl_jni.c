@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * JNI glue between app.rtltcpserver.usb.RtlSdrNative and librtlsdr
+ * JNI glue between live.blackwings.rtltcpserver.usb.RtlSdrNative and librtlsdr
  * (rtl-sdr-blog fork, patched with rtlsdr_open_fd / rtlsdr_mark_lost).
  *
  * Handles: a jlong handle refers to a malloc'd struct rtl_handle. It is
@@ -87,7 +87,7 @@ static rtlsdr_dev_t *dev_of(jlong handle)
 /* ------------------------------------------------------------------ open */
 
 JNIEXPORT jlong JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_open(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_open(JNIEnv *env UNUSED, jobject thiz UNUSED,
 					    jint fd)
 {
 	struct rtl_handle *h;
@@ -118,7 +118,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_open(JNIEnv *env UNUSED, jobject thiz UNU
 }
 
 JNIEXPORT void JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_close(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_close(JNIEnv *env UNUSED, jobject thiz UNUSED,
 					     jlong handle)
 {
 	struct rtl_handle *h = handle_of(handle);
@@ -138,7 +138,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_close(JNIEnv *env UNUSED, jobject thiz UN
 /* ------------------------------------------------------------- queries */
 
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_tunerType(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_tunerType(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						 jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -149,7 +149,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_tunerType(JNIEnv *env UNUSED, jobject thi
 }
 
 JNIEXPORT jintArray JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_tunerGains(JNIEnv *env, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_tunerGains(JNIEnv *env, jobject thiz UNUSED,
 						  jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -181,7 +181,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_tunerGains(JNIEnv *env, jobject thiz UNUS
 }
 
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_sampleRate(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_sampleRate(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						  jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -190,7 +190,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_sampleRate(JNIEnv *env UNUSED, jobject th
 }
 
 JNIEXPORT jlong JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_centerFreq(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_centerFreq(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						  jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -199,7 +199,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_centerFreq(JNIEnv *env UNUSED, jobject th
 }
 
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_tunerGain(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_tunerGain(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						 jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -208,7 +208,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_tunerGain(JNIEnv *env UNUSED, jobject thi
 }
 
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_resetBuffer(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_resetBuffer(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						   jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -268,7 +268,7 @@ static int set_gain_by_index(rtlsdr_dev_t *dev, unsigned int index)
  * the librtlsdr function takes an int.
  */
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_command(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_command(JNIEnv *env UNUSED, jobject thiz UNUSED,
 					       jlong handle, jint code, jint value)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -461,7 +461,7 @@ static void free_read_ctx(JNIEnv *env, struct read_ctx *c)
 }
 
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_readAsync(JNIEnv *env, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_readAsync(JNIEnv *env, jobject thiz UNUSED,
 						 jlong handle, jobject sink,
 						 jint bufNum, jint bufLen)
 {
@@ -545,7 +545,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_readAsync(JNIEnv *env, jobject thiz UNUSE
 
 /* Sample bytes dropped by the hand-over queue since the last call. */
 JNIEXPORT jlong JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_takeDroppedBytes(JNIEnv *env UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_takeDroppedBytes(JNIEnv *env UNUSED,
 							jobject thiz UNUSED,
 							jlong handle)
 {
@@ -557,7 +557,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_takeDroppedBytes(JNIEnv *env UNUSED,
 }
 
 JNIEXPORT jint JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_cancelAsync(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_cancelAsync(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						   jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);
@@ -568,7 +568,7 @@ Java_app_rtltcpserver_usb_RtlSdrNative_cancelAsync(JNIEnv *env UNUSED, jobject t
 }
 
 JNIEXPORT void JNICALL
-Java_app_rtltcpserver_usb_RtlSdrNative_markLost(JNIEnv *env UNUSED, jobject thiz UNUSED,
+Java_live_blackwings_rtltcpserver_usb_RtlSdrNative_markLost(JNIEnv *env UNUSED, jobject thiz UNUSED,
 						jlong handle)
 {
 	rtlsdr_dev_t *dev = dev_of(handle);

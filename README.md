@@ -14,27 +14,42 @@ phone.
 - **Keeps listening.** The listening socket stays open as long as the server runs. When a
   client leaves (closes, resets or vanishes), the server is ready for the next one at once; no
   restart needed. If the port cannot be bound, it retries with backoff and shows why.
-- **One client at a time.** While one client streams, a further connection gets the 12 byte
-  header and is closed right away ("busy"); it never disturbs the streaming client. A discovery
-  sweep that connects, reads the header and disconnects does not even start the stick.
+- **One client at a time.** While one client streams, a further connection gets nothing at
+  all, as with a busy `rtl_tcp` (where it would wait in the listen backlog): it is held for
+  1 s without data and then closed (at most 8 such connections at a time; more are closed at
+  once). Clients take a header as "connected", so a busy server sends none. The streaming
+  client is never disturbed. A discovery sweep that connects, reads the header and disconnects
+  while the server is free does not even start the stick.
+- **A vanished client does not block the server.** A new connection replaces the current
+  client if that one has not started streaming yet, or if nothing could be sent to it for 5 s
+  (for example because it vanished while the stick was unplugged). A client that disconnects
+  is noticed at once, also while it is still waiting for the stick.
 - **A slow client cannot block anything.** USB reading, sending to the client and applying the
   client's commands run on separate threads. Between USB and the network is a 16 MiB buffer
   (about 3.5 s at 2.4 MS/s); when the client reads too slowly, the oldest samples are dropped
-  (whole I/Q pairs) and counted. A client that reads nothing for 15 s is disconnected so a new
-  one can connect.
+  (whole I/Q pairs) and counted, together with any samples the USB driver layer had to drop.
+  A client that stops reading entirely is disconnected once a single write to it has been
+  stuck for 15 s. A new client never gets samples captured before it connected.
 - **USB errors are repaired while the client stays connected.** If reading fails or no samples
   arrive for 3 s, the stick is closed, opened again (backoff 0.5 s, 1 s, 2 s, then every 5 s,
   at once when a stick is plugged in), the client's settings (frequency, rate, gains, ...) are
   restored, and the same TCP connection continues. This also covers pulling the stick out and
-  plugging it back in.
+  plugging it back in, as long as the client itself tolerates the silence: PocketSpectra, for
+  example, gives up after 5 s without data and reconnects, which the server handles as a new
+  client. A client that connects before a stick was ever found waits up to 2 s for it and is
+  then closed without a header.
 - **Settings survive.** As with `rtl_tcp`, the tuner settings a client sets are kept while the
   server runs and applied to the stick whenever it is (re)opened. The bias tee is always
   switched explicitly (off unless asked for) after opening, so a stick left powered by another
   app does not keep DC on the antenna.
 - **Android does not put it to sleep.** A foreground service with a notification runs the
   server; it holds a partial wake lock and a Wi-Fi lock while running. The app offers the
-  exemption from battery optimisation. "Start on boot" starts the server after a reboot, and an
-  app update resumes a running server.
+  exemption from battery optimisation; besides keeping the network up with the screen off, the
+  exemption is what allows Android to restart the server by itself after it had to kill the
+  app (Android 12+ refuses such a background restart otherwise; the app then posts a
+  notification "tap to start"). "Start on boot" starts the server after a reboot, once the
+  phone has been unlocked for the first time (the app is not direct-boot aware). An app update
+  resumes a running server.
 - **Clients find it.** The server announces itself with DNS-SD (mDNS) as `_rtl_tcp._tcp`.
 
 ## Supported sticks
@@ -81,7 +96,8 @@ The native part (libusb, librtlsdr and a small JNI layer) is built from source b
 PocketSpectra finds the server by itself in its server search, either through the DNS-SD
 announcement (`_rtl_tcp._tcp`) or through its address sweep on port 1234. Both only look inside
 the same private /24 network as the phone running PocketSpectra. Otherwise enter
-`address:port` by hand.
+`address:port` by hand. While another client is streaming, the server answers no header, so it
+does not show up as free.
 
 ### Other clients
 
@@ -127,7 +143,7 @@ Unknown codes are logged and ignored. Every command and its result appears in th
 | `WAKE_LOCK` | Keep the CPU and Wi-Fi awake while the server runs. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Run the server as a foreground service for a USB device. |
 | `POST_NOTIFICATIONS` | Show the ongoing notification (Android 13+). The server also runs without it. |
-| `RECEIVE_BOOT_COMPLETED` | "Start on boot" and resuming after an app update. |
+| `RECEIVE_BOOT_COMPLETED` | "Start on boot" (after the first unlock) and resuming after an app update. |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Ask for the exemption from battery optimisation; without it Android may cut the network while the screen is off. |
 
 USB access is granted per stick through Android's own dialog.
@@ -149,7 +165,9 @@ until someone has tried it and noted the result here.
 - [ ] 1.92 MS/s and 2.4 MS/s without dropped samples on good Wi-Fi
 - [ ] Stick on a USB dock or hub
 - [ ] RTL-SDR Blog V4 stick
-- [ ] Start on boot
+- [ ] Start on boot (after the first unlock)
+- [ ] Restart after Android killed the app, with and without the battery exemption
+- [ ] Busy behaviour with PocketSpectra (second client sees no server, first keeps streaming)
 - [ ] Behaviour under battery saver
 - [ ] Wi-Fi lock behaviour on Android 14 and newer (see below)
 

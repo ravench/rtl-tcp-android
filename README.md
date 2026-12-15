@@ -62,7 +62,9 @@ phone.
   the USB interface again (step 1) brought the samples back every time; the device reset has
   never been needed so far. Since then every read starts with that step, and a silent start
   is caught by the 0.8 s start timeout, so the connected client keeps its connection (most
-  clients wait 5 s for data); that version has not been on the phone yet.
+  clients wait 5 s for data). With that version on the phone (2026-12-15) no silent start
+  occurred any more: 0 of 20 immediate reconnects and 0 of 5 rate changes followed by garbage
+  bytes, so the 0.8 s repair itself has not been exercised on a device yet.
 - **Settings survive.** As with `rtl_tcp`, the tuner settings a client sets are kept while the
   server runs and applied to the stick whenever it is (re)opened. The bias tee is always
   switched explicitly (off unless asked for) after opening, so a stick left powered by another
@@ -204,6 +206,9 @@ Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
 - [x] Stick on a USB hub (powered USB-C hub)
 - [x] Busy behaviour (second client gets 0 bytes and is closed after about 1 s, first undisturbed)
 - [x] Recovery by selecting the USB interface again (brought a silent stick back every time)
+- [x] Selecting the USB interface at every read start (2026-12-15): no silent start in 20 immediate reconnects, 44 reads; adds up to about 110 ms to a start
+- [x] 5 min at 2.4 MS/s and 5 min at 1.92 MS/s with that build: 0 dropped, no gap over 100 ms
+- [x] Garbage bytes and invalid command values (refused, stream undisturbed)
 
 Still open:
 
@@ -215,7 +220,7 @@ Still open:
 - [ ] Behaviour under battery saver
 - [ ] Wi-Fi lock behaviour on Android 14 and newer (see below)
 - [ ] The device-reset step of the recovery and the long retry delays (never triggered so far)
-- [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting
+- [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting (no silent start has occurred since)
 - [ ] Busy behaviour as seen by PocketSpectra's server search
 - [ ] Smoother stream at 240 kS/s with the smaller transfers
 

@@ -213,7 +213,7 @@ Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
 Still open:
 
 - [ ] Streaming with the screen off for 30 minutes
-- [ ] Unplugging and re-plugging the stick while a client is connected
+- [ ] Unplugging and re-plugging the stick while a client is connected (without a client the stick was re-opened by itself after a re-plug, 2026-12-15)
 - [ ] RTL-SDR Blog V4 stick
 - [ ] Start on boot (after the first unlock)
 - [ ] Restart after Android killed the app, with and without the battery exemption
@@ -226,6 +226,13 @@ Still open:
 
 ## Known limits
 
+- A stuck USB host controller in the phone cannot be repaired by an app. Seen once on the test
+  phone (2026-12-15, Android 10, MediaTek, stick behind a powered USB-C hub): after 43 s
+  without a client, every read completed 0 transfers with no error. Selecting the interface,
+  a USB device reset, restarting the app and re-plugging the stick did not help, and another
+  rtl_tcp app got no samples from the stick either; restarting the phone did. The app shows
+  "Stick does not deliver samples; re-plug it, or restart the phone if that does not help" and
+  keeps retrying. The stick was re-opened by itself after the re-plug.
 - One streaming client at a time, as with `rtl_tcp`.
 - No authentication and no encryption, as in `rtl_tcp` itself: anyone who can reach the port
   can receive the samples and retune the stick. Use it on trusted networks only.

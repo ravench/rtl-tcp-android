@@ -343,10 +343,17 @@ internal class ClientServer(
             val epoch = device.streamEpoch
             if (!s.activate()) return
             clientsServed.incrementAndGet()
-            device.clientConnected()
-            onChange()
-            while (active && !s.isClosed && device.streamEpoch == epoch) {
-                Thread.sleep(EPOCH_POLL_MS)
+            if (device.readWhileIdle) {
+                // the read is already running: from the next block on its samples are ours
+                device.beginDelivery()
+                device.clientConnected()
+                onChange()
+            } else {
+                device.clientConnected()
+                onChange()
+                while (active && !s.isClosed && device.streamEpoch == epoch) {
+                    Thread.sleep(EPOCH_POLL_MS)
+                }
             }
             val buf = ByteArray(WRITE_CHUNK)
             while (active && !s.isClosed) {

@@ -105,6 +105,7 @@ class ServerEngine(
                 val now = System.nanoTime()
                 r.device.checkStall(now)
                 r.device.collectDrops()
+                r.device.measureUsbRate(now)
                 r.clients.tick(now)
                 if (now - lastPublish >= TimeUnit.MILLISECONDS.toNanos(r.config.statusIntervalMs)) {
                     lastPublish = now
@@ -162,6 +163,7 @@ class ServerEngine(
             recoveryExhausted = d.recoveryExhausted,
             failedRecoveries = d.failedRecoveries,
             lastReadStats = d.lastReadStats,
+            usbSamplesPerSecond = if (d.isOpen) d.usbSamplesPerSecond else 0.0,
             clientsServed = c.clientsServed.get(),
             busyRejected = c.busyRejected.get(),
         )

@@ -50,7 +50,26 @@ internal class DeviceController(
     }
 
     private val events = LinkedBlockingQueue<Msg>()
-    private val machine = DeviceStateMachine(config.backoffMs, config.silentRetryMs)
+    private val machine = DeviceStateMachine(config.backoffMs, config.silentRetryMs, config.readWhileIdle)
+
+    /**
+     * Samples go into the queue only while a client streams (with readWhileIdle the read runs
+     * all the time). Switched together with a queue clear under [sinkLock], which the sink also
+     * holds for each whole block, so a new client's data starts at a block boundary and holds
+     * nothing from before its activation. Without readWhileIdle it stays true: reading itself
+     * only runs for a client.
+     */
+    @Volatile private var delivering = !config.readWhileIdle
+    private val sinkLock = Any()
+
+    /** Sample bytes received from USB (delivered or discarded), for the idle rate. */
+    private val usbBytes = java.util.concurrent.atomic.AtomicLong()
+    private var rateBytes = 0L
+    private var rateNanos = System.nanoTime()
+
+    /** Samples per second arriving from USB, measured over about a second (monitor). */
+    @Volatile var usbSamplesPerSecond = 0.0
+        private set
     private val deviceLock = ReentrantLock()
 
     /** Written by the control thread under [deviceLock]. */
@@ -125,8 +144,41 @@ internal class DeviceController(
     }
 
     fun deviceChanged() = events.put(Changed)
+    val readWhileIdle: Boolean get() = config.readWhileIdle
+
     fun clientConnected() = events.put(Machine(DeviceEvent.ClientConnected))
-    fun clientLeft() = events.put(Machine(DeviceEvent.ClientLeft))
+
+    fun clientLeft() {
+        if (config.readWhileIdle) {
+            // the read goes on; its samples are discarded again
+            synchronized(sinkLock) {
+                delivering = false
+                queue.clear()
+            }
+        }
+        events.put(Machine(DeviceEvent.ClientLeft))
+    }
+
+    /**
+     * readWhileIdle: a client starts streaming; from the next block on the samples go into the
+     * (now empty) queue. Called on the client's writer thread.
+     */
+    fun beginDelivery() {
+        synchronized(sinkLock) {
+            queue.clear()
+            delivering = true
+        }
+    }
+
+    /** Monitor tick: the sample rate arriving from USB, measured over about a second. */
+    fun measureUsbRate(nowNanos: Long) {
+        val dt = nowNanos - rateNanos
+        if (dt < 1_000_000_000L) return
+        val b = usbBytes.get()
+        usbSamplesPerSecond = (b - rateBytes) / 2.0 * 1e9 / dt
+        rateBytes = b
+        rateNanos = nowNanos
+    }
 
     /** Waits until the stick's type is known (from any earlier open); null after [timeoutMs]. */
     fun awaitInfo(timeoutMs: Long, abort: () -> Boolean): DeviceInfo? {
@@ -156,7 +208,9 @@ internal class DeviceController(
 
     private fun collectDrops(d: SdrDevice) {
         try {
-            queue.countDropped(d.takeDroppedBytes())
+            val n = d.takeDroppedBytes()
+            // samples discarded anyway while no client streams are not drops
+            if (delivering) queue.countDropped(n)
         } catch (_: Exception) {
             // status only
         }
@@ -429,6 +483,10 @@ internal class DeviceController(
         currentJob = j
         lastReadFailed = false
         streamEpoch++
+        // Chosen for the rate set now. A client that later changes the rate (even by more than a
+        // factor of 2) keeps this size until the next read start: restarting the read for it
+        // would mean a cancel, which readWhileIdle exists to avoid. Only latency/burstiness
+        // differ; no samples are lost.
         val blockBytes = UsbBlockSize.forRate(rate)
         j.thread = Thread({ readLoop(j, blockBytes) }, "rtltcp-usb-reader").apply {
             isDaemon = true
@@ -441,7 +499,10 @@ internal class DeviceController(
         val r = try {
             j.device.readSamples(blockBytes) { buf, len ->
                 if (!j.cancelled && len > 0) {
-                    queue.write(buf, 0, len)
+                    synchronized(sinkLock) {
+                        if (delivering) queue.write(buf, 0, len)
+                    }
+                    usbBytes.addAndGet(len.toLong())
                     j.lastSampleNanos = System.nanoTime()
                     j.started = true
                     j.bytes += len
@@ -550,7 +611,12 @@ internal class DeviceController(
         return null
     }
 
-    /** Stops reading, runs a recovery step that keeps the stick configured, reads again. */
+    /**
+     * Stops reading, runs a recovery step that keeps the stick configured, reads again.
+     * This does cancel the read, also with readWhileIdle. It is kept on purpose: the read is
+     * silent, so its transfers are idle, and cancelling idle transfers has never been seen to
+     * hurt; the USB host fault came from cancelling transfers in the middle of a stream.
+     */
     private fun recoverInPlace(step: Int): DeviceEvent? {
         val d = device ?: return null
         val hung = stopReading()

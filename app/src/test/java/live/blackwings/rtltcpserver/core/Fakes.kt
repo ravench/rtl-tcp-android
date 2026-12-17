@@ -52,7 +52,9 @@ class FakeSdrDevice(
 
     /** The tag of each read. */
     val readTags = CopyOnWriteArrayList<Int>()
-    private var seq = 0L
+    /** Counter value of the next byte to be produced. */
+    @Volatile var seq = 0L
+        private set
 
     /** Reported by [takeDroppedBytes] (like drops in the JNI hand-over). */
     val driverDropped = AtomicLong()

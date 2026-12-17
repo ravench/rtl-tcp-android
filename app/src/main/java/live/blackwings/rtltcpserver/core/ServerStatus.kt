@@ -40,6 +40,8 @@ data class ServerStatus(
     val recoveryExhausted: Boolean = false,
     /** Recoveries after which the stick still delivered nothing, since the server started. */
     val failedRecoveries: Int = 0,
+    /** Samples per second arriving from the stick, also while no client streams. */
+    val usbSamplesPerSecond: Double = 0.0,
     /** USB counters of the current or last read. */
     val lastReadStats: UsbReadStats? = null,
     /** Clients that got a streaming session since the server started. */

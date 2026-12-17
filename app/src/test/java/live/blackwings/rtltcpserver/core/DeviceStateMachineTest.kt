@@ -291,4 +291,26 @@ class DeviceStateMachineTest {
         m2.handle(ClientLeft, 0)
         assertEquals(emptyList<DeviceAction>(), m2.handle(ClientConnected, 0))
     }
+
+    // ---- readWhileIdle ----
+
+    @Test
+    fun readWhileIdleReadsFromOpenAndClientsDoNotStartOrStop() {
+        val im = DeviceStateMachine(readWhileIdle = true)
+        im.handle(Start, 0)
+        assertEquals(listOf(StartReading), im.handle(OpenOk, 0))
+        assertEquals(Ready, im.state)
+        assertEquals(emptyList<DeviceAction>(), im.handle(ClientConnected, 0))
+        assertEquals(Streaming, im.state)
+        assertEquals(emptyList<DeviceAction>(), im.handle(ClientLeft, 0))
+        assertEquals(Ready, im.state)
+        // a silent stick without a client is repaired in place too
+        assertEquals(listOf(DeviceAction.Recover(2)), im.handle(StallDetected, 0))
+        assertEquals(Ready, im.state)
+        assertEquals(listOf(Close(lost = false, recoveryStep = 3)), im.handle(StallDetected, 0))
+        // reopened without a client: reading starts again by itself
+        im.handle(RetryDue, im.retryAtMs!!)
+        assertEquals(listOf(StartReading), im.handle(OpenOk, im.retryAtMs ?: 0))
+    }
 }
+

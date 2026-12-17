@@ -8,18 +8,31 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
+import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-class ServerEngineTest {
+/** Runs every test in both read modes (ServerConfig.readWhileIdle). */
+@RunWith(Parameterized::class)
+class ServerEngineTest(private val readWhileIdle: Boolean) {
+    companion object {
+        @JvmStatic
+        @Parameterized.Parameters(name = "readWhileIdle={0}")
+        fun modes() = listOf(arrayOf<Any>(true), arrayOf<Any>(false))
+    }
+
     private val provider = FakeProvider()
     private val engine = ServerEngine(provider)
     private val clients = mutableListOf<TestClient>()
 
     private val config = ServerConfig(
+        readWhileIdle = readWhileIdle,
         port = 0,
         bindAddress = "127.0.0.1",
         queueCapacity = 1 shl 20,
@@ -167,7 +180,13 @@ class ServerEngineTest {
         }
         assertEquals(5, status.clientsServed)
         assertEquals(1, provider.opened.size)
-        assertTrue(provider.last.reads.get() >= 5)
+        if (readWhileIdle) {
+            // one read the whole time: clients coming and going never cancel it
+            assertEquals(1, provider.last.reads.get())
+            assertFalse(provider.last.events.contains("cancel"))
+        } else {
+            assertTrue(provider.last.reads.get() >= 5)
+        }
         assertTrue(status.listening)
     }
 
@@ -179,7 +198,10 @@ class ServerEngineTest {
         assertArrayEquals(header, c.readHeader())
         c.close()
         waitFor("probe logged") { log().contains("left before streaming") }
-        assertEquals(0, provider.last.reads.get())
+        // reading only for clients: the probe did not start it; reading all the time: it was
+        // already running and the probe did not touch it
+        assertEquals(if (readWhileIdle) 1 else 0, provider.last.reads.get())
+        assertEquals(0, status.clientsServed)
         assertEquals(DeviceState.Ready, status.deviceState)
         // and the next real client works
         streamingClient()
@@ -338,7 +360,7 @@ class ServerEngineTest {
         provider.available = false
         engine.notifyDeviceChanged()
         waitFor("absent") { status.deviceState == DeviceState.Absent }
-        assertTrue(provider.last.closed)
+        waitFor("closed") { provider.last.closed }
         val c = connect()
         assertArrayEquals(header, c.readHeader())
         c.send(CommandCode.FREQUENCY, 300_000_000) // stored, applied when the stick is back
@@ -498,19 +520,36 @@ class ServerEngineTest {
     @Test
     fun nextClientGetsOnlyFreshSamples() {
         provider.configure = { it.blockSize = 32 * 1024; it.blockIntervalMs = 1 }
-        startAndListen(config.copy(queueCapacity = 256 * 1024))
+        // long timeouts: the stick pauses below without counting as silent
+        startAndListen(config.copy(queueCapacity = 256 * 1024, usbStartTimeoutMs = 10_000, usbStallTimeoutMs = 10_000))
         val lazy = connect(receiveBuffer = 4096)
         assertArrayEquals(header, lazy.readHeader())
         lazy.send(CommandCode.FREQUENCY, 100_000_000)
         waitFor("queue full of old samples") { (status.client?.droppedSamples ?: 0) > 0 }
         lazy.close()
         waitFor("slot free") { status.client == null }
+        // pause the stick: everything the next client gets must be produced after this point
+        val d = provider.last
+        d.producing = false
+        var seqAtPause = -1L
+        waitFor("stick paused") {
+            val a = d.seq
+            Thread.sleep(20)
+            (a == d.seq).also { if (it) seqAtPause = a }
+        }
         val c = connect()
         assertArrayEquals(header, c.readHeader())
+        c.send(CommandCode.FREQUENCY, 100_000_000)
+        waitFor("client streaming") { status.client?.streaming == true }
+        d.producing = true
         val data = c.readBytes(100_000)
-        val d = provider.last
-        assertEquals(2, d.reads.get())
-        val start = d.readStartSeq.last()
+        if (readWhileIdle) {
+            assertEquals(1, d.reads.get()) // the same read the whole time
+        } else {
+            assertEquals(2, d.reads.get())
+            assertEquals(seqAtPause, d.readStartSeq.last())
+        }
+        val start = seqAtPause
         val tag = d.readTags.last()
         for (i in data.indices) {
             assertEquals("byte $i", ((start + i).toInt() xor tag).toByte(), data[i])
@@ -752,4 +791,66 @@ class ServerEngineTest {
         streamingClient()
         assertEquals(16_384, provider.last.requestedBlockBytes.last())
     }
+
+    // ---- reading while idle (ServerConfig.readWhileIdle) ----
+
+    @Test
+    fun idleReadStartsAtOpenAndShowsTheUsbRate() {
+        assumeTrue(readWhileIdle)
+        startAndListen()
+        waitFor("reading without a client") { provider.opened.size == 1 && provider.last.reads.get() == 1 }
+        waitFor("idle rate measured") { status.usbSamplesPerSecond > 0.0 }
+        assertEquals(DeviceState.Ready, status.deviceState)
+        // discarded, not queued, and not counted as dropped
+        provider.last.driverDropped.set(10_000)
+        waitFor("driver drops collected") { provider.last.driverDropped.get() == 0L }
+        assertEquals(0, status.queueBytes)
+        assertEquals(0L, status.totalDroppedSamples)
+    }
+
+    @Test
+    fun idleClientLeavingNeitherCancelsNorRecovers() {
+        assumeTrue(readWhileIdle)
+        startAndListen()
+        val c = streamingClient()
+        c.close()
+        waitFor("client gone") { status.client == null }
+        streamingClient().close()
+        waitFor("second client gone") { status.client == null }
+        val e = provider.last.events.toList()
+        assertEquals(e.toString(), listOf("recover 2"), e.filter { it.startsWith("recover") || it == "cancel" })
+        assertEquals(1, provider.last.reads.get())
+    }
+
+    @Test
+    fun idleSilentStickIsRepairedBeforeAClientArrives() {
+        assumeTrue(readWhileIdle)
+        provider.configure = { d ->
+            d.producing = false
+            d.onRecover = { step ->
+                if (step == 2 && d.reads.get() >= 1) d.producing = true
+                0
+            }
+        }
+        startAndListen()
+        waitFor("repaired in place without a client") { provider.last.reads.get() == 2 && provider.last.producing }
+        waitFor("flowing again") { status.recoveryStep == 0 && status.usbSamplesPerSecond > 0.0 }
+        assertEquals(1, provider.opened.size)
+        assertEquals(0, status.clientsServed)
+        assertTrue(log().contains("no samples in the first"))
+        // and the first client streams at once
+        streamingClient()
+    }
+
+    @Test
+    fun legacyModeReadsOnlyForAClient() {
+        assumeFalse(readWhileIdle)
+        startAndListen()
+        waitFor("ready") { status.deviceState == DeviceState.Ready }
+        Thread.sleep(100)
+        assertEquals(0, provider.last.reads.get())
+        streamingClient().close()
+        waitFor("read stopped") { provider.last.events.contains("cancel") }
+    }
 }
+

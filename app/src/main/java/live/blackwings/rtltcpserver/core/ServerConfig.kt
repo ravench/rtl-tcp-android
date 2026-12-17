@@ -12,6 +12,16 @@ data class ServerConfig(
     val startSampleRate: Int = DEFAULT_SAMPLE_RATE,
     /** Tenths of dB; null = automatic gain. */
     val startGain: Int? = null,
+    /**
+     * Keep the stick streaming between clients: read continuously while the stick is open and
+     * discard the samples while no client streams, instead of stopping the read when a client
+     * leaves. Stopping a read cancels in-flight USB transfers, which some phones' USB host
+     * drivers handle badly (on a MediaTek MUSB host it left the endpoint dead until a phone
+     * restart, once it crashed the kernel). Costs power while no client is connected. A read
+     * is then cancelled only when the server stops, for a recovery step, or when the stick is
+     * gone. false: read only while a client is connected.
+     */
+    val readWhileIdle: Boolean = true,
     /** Bytes buffered between USB and the client before the oldest are dropped. */
     val queueCapacity: Int = SampleQueue.DEFAULT_CAPACITY,
     /** A client into which no byte could be written for this long is disconnected. */

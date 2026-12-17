@@ -79,6 +79,13 @@ sealed interface DeviceAction {
 class DeviceStateMachine(
     private val backoffMs: List<Long> = DEFAULT_BACKOFF_MS,
     private val silentRetryMs: List<Long> = DEFAULT_SILENT_RETRY_MS,
+    /**
+     * Keep reading while the stick is open, also without a client (see
+     * ServerConfig.readWhileIdle): reading starts right after every open and only stops when
+     * the stick is closed. Ready and Streaming then only say whether a client is streaming.
+     * false: read only while a client is connected.
+     */
+    private val readWhileIdle: Boolean = false,
 ) {
     init {
         require(backoffMs.isNotEmpty())
@@ -157,13 +164,8 @@ class DeviceStateMachine(
                 retryAtMs = null
                 lastError = null
                 recheck = false
-                if (clientConnected) {
-                    state = DeviceState.Streaming
-                    listOf(DeviceAction.StartReading)
-                } else {
-                    state = DeviceState.Ready
-                    emptyList()
-                }
+                state = if (clientConnected) DeviceState.Streaming else DeviceState.Ready
+                if (clientConnected || readWhileIdle) listOf(DeviceAction.StartReading) else emptyList()
             }
             DeviceEvent.OpenNoDevice -> openFailed(DeviceState.Absent, null, nowMs)
             DeviceEvent.OpenNoPermission -> openFailed(DeviceState.NeedPermission, "no USB permission", nowMs)
@@ -178,7 +180,7 @@ class DeviceStateMachine(
                 lastError = "no samples from the stick"
                 if (silentStalls > 0) failedRecoveries++
                 silentStalls++
-                if (silentStalls == 1 && state == DeviceState.Streaming) {
+                if (silentStalls == 1 && isReading()) {
                     // the stick stays configured: no close and reopen needed
                     return listOf(DeviceAction.Recover(USB_STEP_INTERFACE))
                 }
@@ -202,7 +204,7 @@ class DeviceStateMachine(
                 when {
                     state == DeviceState.Ready -> {
                         state = DeviceState.Streaming
-                        listOf(DeviceAction.StartReading)
+                        if (readWhileIdle) emptyList() else listOf(DeviceAction.StartReading)
                     }
                     // a new client is worth trying again at once, not after the long wait
                     state == DeviceState.Failed && recoveryExhausted -> open()
@@ -213,7 +215,8 @@ class DeviceStateMachine(
                 clientConnected = false
                 if (state == DeviceState.Streaming) {
                     state = DeviceState.Ready
-                    listOf(DeviceAction.StopReading)
+                    // with readWhileIdle the read goes on: no cancel (see ServerConfig.readWhileIdle)
+                    if (readWhileIdle) emptyList() else listOf(DeviceAction.StopReading)
                 } else {
                     emptyList()
                 }
@@ -236,6 +239,9 @@ class DeviceStateMachine(
     fun nextBackoffMs(): Long = backoffMs[minOf(failures, backoffMs.size - 1)]
 
     private fun isOpen() = state == DeviceState.Ready || state == DeviceState.Streaming
+
+    /** A read is running (the stick is open and, without readWhileIdle, a client is there). */
+    private fun isReading() = state == DeviceState.Streaming || (readWhileIdle && state == DeviceState.Ready)
 
     private fun open(): List<DeviceAction> {
         state = DeviceState.Opening

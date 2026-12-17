@@ -93,5 +93,7 @@ class SettingsValidationTest {
         assertEquals(5555, c.port)
         assertEquals(null, c.bindAddress)
         assertEquals(300, c.startGain)
+        assertEquals(true, c.readWhileIdle) // keep streaming is the default
+        assertEquals(false, ServerSettings(keepStreaming = false).toConfig().readWhileIdle)
     }
 }

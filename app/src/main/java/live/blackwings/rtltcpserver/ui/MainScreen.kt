@@ -237,6 +237,10 @@ private fun StickSection(state: ScreenState, actions: ScreenActions) {
     val t = st.tuner
     Section(stringResource(R.string.section_stick)) {
         Field(stringResource(R.string.label_state), deviceWords(st))
+        if (st.deviceState == DeviceState.Ready || st.deviceState == DeviceState.Streaming) {
+            // what really arrives from USB, also without a client: a dead stick shows 0 here
+            Field(stringResource(R.string.label_from_stick), Format.sampleRate(Math.round(st.usbSamplesPerSecond)))
+        }
         if (st.deviceState == DeviceState.NeedPermission) {
             Button(onClick = actions.grantUsbPermission) { Text(stringResource(R.string.grant_permission)) }
         }
@@ -379,6 +383,7 @@ private fun SettingsSection(saved: ServerSettings, running: Boolean, addresses: 
     var autoGain by rememberSaveable { mutableStateOf(saved.startGainTenthsDb == null) }
     var gain by rememberSaveable { mutableStateOf(SettingsValidation.formatDb(saved.startGainTenthsDb)) }
     var boot by rememberSaveable { mutableStateOf(saved.startOnBoot) }
+    var keepStreaming by rememberSaveable { mutableStateOf(saved.keepStreaming) }
     var message by remember { mutableStateOf<Int?>(null) }
 
     val pPort = SettingsValidation.port(port)
@@ -425,6 +430,9 @@ private fun SettingsSection(saved: ServerSettings, running: Boolean, addresses: 
             NumberField(stringResource(R.string.setting_gain), gain, pGain, KeyboardType.Decimal) { gain = it; message = null }
         }
         SwitchRow(stringResource(R.string.setting_boot), boot) { boot = it; message = null }
+        Hint(stringResource(R.string.setting_boot_hint))
+        SwitchRow(stringResource(R.string.setting_keep_streaming), keepStreaming) { keepStreaming = it; message = null }
+        Hint(stringResource(R.string.setting_keep_streaming_hint))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(
                 onClick = {
@@ -439,6 +447,7 @@ private fun SettingsSection(saved: ServerSettings, running: Boolean, addresses: 
                                 startSampleRate = (pRate as Parsed.Ok).value,
                                 startGainTenthsDb = (pGain as Parsed.Ok<Int?>).value,
                                 startOnBoot = boot,
+                                keepStreaming = keepStreaming,
                             ),
                         )
                         message = if (running) R.string.settings_saved_running else R.string.settings_saved
@@ -467,6 +476,11 @@ private fun NumberField(label: String, value: String, parsed: Parsed<*>, type: K
         keyboardOptions = KeyboardOptions(keyboardType = type),
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

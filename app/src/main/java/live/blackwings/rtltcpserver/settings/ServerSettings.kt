@@ -18,6 +18,8 @@ data class ServerSettings(
     /** Tenths of dB; null = automatic gain. */
     val startGainTenthsDb: Int? = null,
     val startOnBoot: Boolean = false,
+    /** Keep the stick streaming between clients (ServerConfig.readWhileIdle). */
+    val keepStreaming: Boolean = true,
 ) {
     fun toConfig() = ServerConfig(
         port = port,
@@ -25,6 +27,7 @@ data class ServerSettings(
         startFrequency = startFrequencyHz,
         startSampleRate = startSampleRate,
         startGain = startGainTenthsDb,
+        readWhileIdle = keepStreaming,
     )
 }
 
@@ -151,6 +154,7 @@ class SettingsStore(private val prefs: SharedPreferences) {
             startSampleRate = if (SettingsValidation.isValidSampleRate(rate)) rate else d.startSampleRate,
             startGainTenthsDb = if (prefs.contains(K_GAIN)) prefs.getInt(K_GAIN, 0) else null,
             startOnBoot = prefs.getBoolean(K_BOOT, d.startOnBoot),
+            keepStreaming = prefs.getBoolean(K_KEEP_STREAMING, d.keepStreaming),
         )
     }
 
@@ -162,6 +166,7 @@ class SettingsStore(private val prefs: SharedPreferences) {
             putInt(K_RATE, s.startSampleRate)
             if (s.startGainTenthsDb == null) remove(K_GAIN) else putInt(K_GAIN, s.startGainTenthsDb)
             putBoolean(K_BOOT, s.startOnBoot)
+            putBoolean(K_KEEP_STREAMING, s.keepStreaming)
         }
     }
 
@@ -178,6 +183,7 @@ class SettingsStore(private val prefs: SharedPreferences) {
         const val K_RATE = "start_sample_rate"
         const val K_GAIN = "start_gain_tenths_db"
         const val K_BOOT = "start_on_boot"
+        const val K_KEEP_STREAMING = "keep_streaming"
         const val K_RUN = "should_run"
     }
 }

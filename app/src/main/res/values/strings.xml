@@ -111,6 +111,10 @@
     <string name="setting_auto_gain">Automatic gain at start</string>
     <string name="setting_gain">Start gain (dB)</string>
     <string name="setting_boot">Start the server when the phone starts</string>
+    <string name="setting_boot_hint">Recommended for unattended use: on some phones a fault in the USB driver can crash and restart the phone.</string>
+    <string name="setting_keep_streaming">Keep the stick streaming between clients</string>
+    <string name="setting_keep_streaming_hint">Avoids a USB driver fault seen on some phones when a stream is stopped. Uses more power while no client is connected.</string>
+    <string name="label_from_stick">From the stick</string>
     <string name="settings_save">Save</string>
     <string name="settings_saved">Saved.</string>
     <string name="settings_saved_running">Saved. Applies at the next start.</string>

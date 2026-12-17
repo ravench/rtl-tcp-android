@@ -237,7 +237,8 @@ Still open:
 - [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting (no silent start has occurred since)
 - [ ] Busy behaviour as seen by PocketSpectra's server search
 - [ ] Smoother stream at 240 kS/s with the smaller transfers
-- [ ] Keeping the stick streaming between clients (continuous reading has not been on a device yet): idle power use, clients coming and going without any read stop, a silent stick repaired before a client connects
+- [x] Keeping the stick streaming between clients (2026-12-17): with no client the stick delivered 1.923 MS/s; three clients (1.92, 2.4, 1.92 MS/s, 10 s each, full rate, largest gap 30 ms) came and went without a single USB read being stopped
+- [ ] Continuous reading over hours, its idle power use, and a silent stick repaired before a client connects
 
 ## Known limits
 

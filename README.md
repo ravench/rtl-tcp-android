@@ -30,6 +30,20 @@ phone.
   (whole I/Q pairs) and counted, together with any samples the USB driver layer had to drop.
   A client that stops reading entirely is disconnected once a single write to it has been
   stuck for 15 s. A new client never gets samples captured before it connected.
+- **The stick keeps streaming between clients** (setting "Keep the stick streaming between
+  clients", on by default). Reading starts as soon as the stick is opened and goes on when a
+  client leaves; while no client streams, the samples are simply discarded. The app cancels a
+  USB read only when the server stops, for a recovery step, or when the stick is gone. Why:
+  stopping a read cancels the USB transfers in flight, and the USB host driver of the test
+  phone (Android 10, MediaTek MT6761, kernel 4.9, MUSB host controller) mishandles that. On
+  2026-12-15 a read stop left the stick's endpoint silent through every recovery step, an
+  app restart and a re-plug until the phone was restarted; on 2026-12-17 a read stop crashed
+  the kernel and the phone restarted by itself. Before this mode every client disconnect
+  stopped a read. Side effects: the timeouts and the recovery ladder below also work while
+  no client is connected, so a silent stick is found and repaired before a client arrives
+  (the Stick card shows the sample rate actually arriving from USB); it costs more power
+  while idle. Switched off, the app reads only while a client is connected, as before.
+  For unattended use, also turn on "start on boot": a kernel crash restarts the phone.
 - **USB errors are repaired while the client stays connected.** If reading fails, the stick
   is closed, opened again (backoff 0.5 s, 1 s, 2 s, then every 5 s, at once when a stick is
   plugged in), the client's settings (frequency, rate, gains, ...) are restored, and the same TCP
@@ -223,8 +237,17 @@ Still open:
 - [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting (no silent start has occurred since)
 - [ ] Busy behaviour as seen by PocketSpectra's server search
 - [ ] Smoother stream at 240 kS/s with the smaller transfers
+- [ ] Keeping the stick streaming between clients (continuous reading has not been on a device yet): idle power use, clients coming and going without any read stop, a silent stick repaired before a client connects
 
 ## Known limits
+
+- Some phones' USB host drivers break when in-flight USB transfers are cancelled. On the test
+  phone (Android 10, MediaTek MT6761, kernel 4.9, MUSB host) a read stop left the host stuck
+  until a phone restart (2026-12-15) and once crashed the kernel, which restarted the phone
+  (2026-12-17). The app avoids stopping reads (see "keeps streaming between clients"), but the
+  server stop, recovery steps and a removed stick still cancel a read. A stuck host needs a
+  phone restart; after a kernel crash the phone restarts by itself, so turn on "start on boot"
+  for unattended use.
 
 - A stuck USB host controller in the phone cannot be repaired by an app. Seen once on the test
   phone (2026-12-15, Android 10, MediaTek, stick behind a powered USB-C hub): after 43 s

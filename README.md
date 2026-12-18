@@ -223,10 +223,13 @@ Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
 - [x] Selecting the USB interface at every read start (2026-12-15): no silent start in 20 immediate reconnects, 44 reads; adds up to about 110 ms to a start
 - [x] 5 min at 2.4 MS/s and 5 min at 1.92 MS/s with that build: 0 dropped, no gap over 100 ms
 - [x] Garbage bytes and invalid command values (refused, stream undisturbed)
+- [x] Keeping the stick streaming between clients (2026-12-17): with no client the stick delivered 1.923 MS/s; three clients (1.92, 2.4, 1.92 MS/s, 10 s each, full rate, largest gap 30 ms) came and went without a single USB read being stopped
+- [x] Continuous reading for 29 hours (2026-12-17 12:47 to 2026-12-18 17:30): no restart, no recovery step, no read stopped
+- [x] Streaming with the screen off for 30 minutes (2026-12-18, continuous reading): 1.920 MS/s on average, largest gap 89 ms at the start and 14 to 30 ms after that, no drops
+- [x] Quick reconnects with continuous reading (2026-12-18): 8 clients with 0.3 s pauses, each at full rate at once, no read stopped
 
 Still open:
 
-- [ ] Streaming with the screen off for 30 minutes
 - [ ] Unplugging and re-plugging the stick while a client is connected (without a client the stick was re-opened by itself after a re-plug, 2026-12-15)
 - [ ] RTL-SDR Blog V4 stick
 - [ ] Start on boot (after the first unlock)
@@ -236,12 +239,16 @@ Still open:
 - [ ] The device-reset step of the recovery and the long retry delays (never triggered so far)
 - [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting (no silent start has occurred since)
 - [ ] Busy behaviour as seen by PocketSpectra's server search
-- [ ] Smoother stream at 240 kS/s with the smaller transfers
-- [x] Keeping the stick streaming between clients (2026-12-17): with no client the stick delivered 1.923 MS/s; three clients (1.92, 2.4, 1.92 MS/s, 10 s each, full rate, largest gap 30 ms) came and went without a single USB read being stopped
-- [ ] Continuous reading over hours, its idle power use, and a silent stick repaired before a client connects
+- [ ] Idle power use of continuous reading, and a silent stick repaired before a client connects
+- [ ] Smoother stream at 240 kS/s with the smaller transfers (only when the start sample rate is set to 240 kS/s; see Known limits)
 
 ## Known limits
 
+- With the stick streaming between clients, the USB transfer size is chosen for the start sample
+  rate when the stick is opened and kept when a client changes the rate, because changing it means
+  stopping the read. A client that switches from 1.92 MS/s to 240 kS/s gets its samples in bursts
+  of up to about 160 ms (measured 2026-12-18); no samples are lost. Set the start sample rate to the
+  rate your client uses to get smaller transfers.
 - Some phones' USB host drivers break when in-flight USB transfers are cancelled. On the test
   phone (Android 10, MediaTek MT6761, kernel 4.9, MUSB host) a read stop left the host stuck
   until a phone restart (2026-12-15) and once crashed the kernel, which restarted the phone

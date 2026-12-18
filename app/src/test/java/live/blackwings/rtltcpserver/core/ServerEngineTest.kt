@@ -833,7 +833,9 @@ class ServerEngineTest(private val readWhileIdle: Boolean) {
             }
         }
         startAndListen()
-        waitFor("repaired in place without a client") { provider.last.reads.get() == 2 && provider.last.producing }
+        waitFor("repaired in place without a client") {
+            provider.opened.isNotEmpty() && provider.last.reads.get() == 2 && provider.last.producing
+        }
         waitFor("flowing again") { status.recoveryStep == 0 && status.usbSamplesPerSecond > 0.0 }
         assertEquals(1, provider.opened.size)
         assertEquals(0, status.clientsServed)

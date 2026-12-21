@@ -10,6 +10,11 @@ linked statically.
 | libusb | https://github.com/libusb/libusb | tag `v1.0.30`, commit `87a55632db62c9bdc58cd31d3ccfa673f1bb017f` | `LGPL-2.1-or-later` | `third_party/libusb/` | none |
 | rtl-sdr-blog (librtlsdr) | https://github.com/rtlsdrblog/rtl-sdr-blog | tag `V1.4.1`, commit `67d4a4ed54e964be128a69c05bf95625a16c52d2` | `GPL-2.0-or-later` | `third_party/rtl-sdr-blog/` | `third_party/patches/rtl-sdr-blog-android-fd.patch` |
 
+The app also contains AndroidX (Jetpack Compose and others), the Kotlin standard library and
+kotlinx.coroutines, unmodified from Google's Maven repository and Maven Central, all under
+`Apache-2.0`. The licence texts are in the APK (`app/src/main/assets/licences`) and are shown in
+the app under "About".
+
 ## libusb
 
 Vendored: `libusb/` core (`core.c`, `descriptor.c`, `hotplug.c`, `io.c`,

@@ -1,0 +1,39 @@
+# Draft for https://gitlab.com/fdroid/fdroiddata (metadata/live.blackwings.rtltcpserver.yml).
+# Remove the comments and fill in both FILL-IN values before submitting; see RELEASING.md.
+Categories:
+  - Connectivity
+License: GPL-2.0-or-later
+AuthorName: ravench
+SourceCode: https://github.com/ravench/rtl-tcp-android
+IssueTracker: https://github.com/ravench/rtl-tcp-android/issues
+
+AutoName: RTL-TCP Server
+
+RepoType: git
+Repo: https://github.com/ravench/rtl-tcp-android.git
+# Reproducible build: F-Droid publishes our signed APK if its own build is identical.
+Binaries: https://github.com/ravench/rtl-tcp-android/releases/download/v%v/rtl-tcp-server-%v.apk
+
+Builds:
+  - versionName: 0.1.0
+    versionCode: 1
+    # full hash of the commit tagged v0.1.0
+    commit: FILL-IN
+    subdir: app
+    # same Java version as our release build
+    sudo:
+      - apt-get update
+      - apt-get install -y openjdk-17-jdk-headless
+      - update-java-alternatives -a
+    gradle:
+      - yes
+    # 27.0.12077973; CMake 3.22.1 is installed by the Android Gradle plugin
+    ndk: r27
+
+# SHA-256 of the signing certificate, lower case, no colons
+AllowedAPKSigningKeys: FILL-IN
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[\d.]+$
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1

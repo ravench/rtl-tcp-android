@@ -125,8 +125,10 @@ as well.
 ```
 
 The APK is `app/build/outputs/apk/debug/app-debug.apk`. Tests and lint:
-`./gradlew testDebugUnitTest lintDebug`. `./gradlew assembleRelease` builds an unsigned,
-minified release APK.
+`./gradlew testDebugUnitTest lintDebug`. `./gradlew assembleRelease` builds a minified release
+APK; it is unsigned unless signing values are set (see [RELEASING.md](RELEASING.md)). Two clean
+release builds of the same commit in different directories were identical byte for byte on macOS
+(2026-12-21); whether a Linux build gives the same APK is not checked yet.
 
 The native part (libusb, librtlsdr and a small JNI layer) is built from source by Gradle; see
 [THIRD_PARTY.md](THIRD_PARTY.md).
@@ -206,7 +208,8 @@ USB access is granted per stick through Android's own dialog.
 ## Privacy
 
 No analytics, no tracking, no ads, no accounts. The app makes no connections to the internet.
-It only listens on its TCP port and announces that port on the local network with mDNS.
+It only listens on its TCP port and announces that port on the local network with mDNS. The full
+text is in [PRIVACY.md](PRIVACY.md), which the app links to under "About".
 
 ## Not tested yet
 
@@ -230,6 +233,7 @@ Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
 
 Still open:
 
+- [ ] The minified release build with a stick (on an Android 16 emulator without a stick it starts, listens and comes back after an app update, 2026-12-21)
 - [ ] Unplugging and re-plugging the stick while a client is connected (without a client the stick was re-opened by itself after a re-plug, 2026-12-15)
 - [ ] RTL-SDR Blog V4 stick
 - [ ] Start on boot (after the first unlock)
@@ -266,7 +270,9 @@ Still open:
   keeps retrying. The stick was re-opened by itself after the re-plug.
 - One streaming client at a time, as with `rtl_tcp`.
 - No authentication and no encryption, as in `rtl_tcp` itself: anyone who can reach the port
-  can receive the samples and retune the stick. Use it on trusted networks only.
+  can receive the samples and retune the stick. Use it on trusted networks only. With "Listen on
+  address" empty the server listens on every network of the phone, mobile data included; enter
+  the Wi-Fi address to limit it.
 - Wi-Fi power save: from Android 14 the high-performance Wi-Fi lock is mapped to the
   low-latency lock, which only acts while the screen is on. With the screen off, Wi-Fi may
   enter power save and the throughput may drop.

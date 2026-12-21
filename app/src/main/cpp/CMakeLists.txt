@@ -69,3 +69,10 @@ target_compile_options(rtltcpserver PRIVATE -Wall -Wextra)
 target_link_libraries(rtltcpserver PRIVATE rtlsdr usb1 log)
 # Export only the JNI entry points, not the libusb API of the static archives.
 target_link_options(rtltcpserver PRIVATE "-Wl,--exclude-libs,ALL")
+# Reproducible builds: the build id depends on the path of the checkout (through the debug
+# info), the hash style on the linker's platform, and .comment holds a compiler version string
+# that differs between the macOS and Linux NDKs.
+target_link_options(rtltcpserver PRIVATE "-Wl,--build-id=none" "-Wl,--hash-style=gnu")
+add_custom_command(TARGET rtltcpserver POST_BUILD
+    COMMAND "${CMAKE_OBJCOPY}" --remove-section .comment "$<TARGET_FILE:rtltcpserver>"
+    VERBATIM)

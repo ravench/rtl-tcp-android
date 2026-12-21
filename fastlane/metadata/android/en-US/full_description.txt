@@ -1,0 +1,33 @@
+RTL-TCP Server turns a phone or tablet with an RTL-SDR USB stick into an rtl_tcp server. SDR programs on other devices in the same network connect to it and receive the raw radio samples, as they would from rtl_tcp on a PC.
+
+This is a beta version. It has been tested on one phone so far (Android 10, stick with an R820T tuner, powered USB-C hub). Please report what works and what does not.
+
+YOU NEED
+
+- An RTL-SDR stick (RTL2832U) and a USB OTG adapter. A powered USB hub is recommended.
+- A phone or tablet with USB host support.
+- A program that can connect to an rtl_tcp server. This app has no receiver of its own: it plays no sound and shows no spectrum.
+
+WHAT IT DOES
+
+- Serves samples at the rate the client asks for. Measured on the test phone: 1.92 and 2.4 million samples per second without dropped samples on good Wi-Fi.
+- Keeps streaming with the screen off (tested for 30 minutes), with a notification while the server runs.
+- Is ready for the next client as soon as one leaves.
+- Repairs a stick that stops delivering samples where it can, and says so on the screen when it cannot.
+- Shows the address, the connected client, the stick's settings, dropped samples and a log.
+- Accepts all rtl_tcp commands, including gain, frequency correction, direct sampling and bias tee.
+- Announces itself in the local network (DNS-SD), so programs that support this can find it.
+
+KNOW THE LIMITS
+
+- One client at a time.
+- No password and no encryption, as with rtl_tcp itself: everyone in the network can receive the samples and retune the stick. Use it only in networks you trust.
+- The USB drivers of some phones can hang or crash when reading from a stick stops. On the test phone this once blocked USB until a restart, and once the phone restarted by itself. The app therefore keeps reading between clients, but stopping the server or pulling out the stick still ends a read.
+- It uses more power than an idle phone, also while no client is connected. Plan for a charger.
+- Not tested yet: starting with the phone, battery saver, pulling out the stick while a client is connected, Android 14 and newer, and the RTL-SDR Blog V4 stick.
+
+PRIVACY
+
+No accounts, no ads, no analytics. The app collects no data and makes no connections to the internet.
+
+Free software under the GNU GPL, version 2 or later. The source code is on GitHub: ravench/rtl-tcp-android

@@ -95,12 +95,7 @@ fun MainScreen(state: ScreenState, actions: ScreenActions) {
             if (state.status.running) StreamSection(state.status)
             LogSection(state.log, actions)
             SettingsSection(state.settings, state.status.running, state.addresses, actions)
-            Text(
-                stringResource(R.string.footer, stringResource(R.string.app_name), state.versionName),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
+            AboutSection(state.versionName)
         }
     }
 }
@@ -149,7 +144,7 @@ private fun BatteryCard(actions: ScreenActions) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, content: @Composable () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -479,7 +474,7 @@ private fun NumberField(label: String, value: String, parsed: Parsed<*>, type: K
 }
 
 @Composable
-private fun Hint(text: String) {
+internal fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 

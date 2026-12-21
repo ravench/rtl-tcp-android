@@ -35,4 +35,7 @@ jobs:
           diff -u "$RUNNER_TEMP/rtl-sdr-blog/include/rtl-sdr.h" third_party/rtl-sdr-blog/include/rtl-sdr.h
       - name: Build, unit tests and lint
         # the runner's own ANDROID_NDK is the newest NDK of the image, not the one installed above
-        run: env -u ANDROID_NDK ./gradlew --no-daemon assembleDebug assembleRelease testDebugUnitTest lintDebug
+        run: env -u ANDROID_NDK ./gradlew --no-daemon assembleDebug assembleRelease bundleRelease testDebugUnitTest lintDebug
+      - name: Hashes of the unsigned release APK
+        # to compare with a build on another machine (see RELEASING.md)
+        run: python3 tools/apk_hashes.py app/build/outputs/apk/release/app-release-unsigned.apk

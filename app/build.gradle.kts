@@ -1,8 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Release signing (see RELEASING.md). Each value comes from the environment or else from
+// keystore.properties in the repository root, which git ignores. With none of them set the
+// release build stays unsigned, as F-Droid and CI need it.
+val signingValues: Map<String, String> = run {
+    val file = rootProject.file("keystore.properties")
+    val props = Properties()
+    if (file.isFile) file.inputStream().use { props.load(it) }
+    val names = mapOf(
+        "storeFile" to "RTLTCP_STORE_FILE",
+        "storePassword" to "RTLTCP_STORE_PASSWORD",
+        "keyAlias" to "RTLTCP_KEY_ALIAS",
+        "keyPassword" to "RTLTCP_KEY_PASSWORD",
+    )
+    val found = names.mapNotNull { (key, env) ->
+        (System.getenv(env) ?: props.getProperty(key))?.takeIf { it.isNotBlank() }?.let { key to it }
+    }.toMap()
+    // half a configuration must not end in an unsigned APK that looks like a release
+    val missing = names.filterKeys { it !in found }
+    require(found.isEmpty() || missing.isEmpty()) {
+        "Release signing is incomplete, missing: " + missing.map { (key, env) -> "$key ($env)" }.joinToString()
+    }
+    found
 }
 
 android {
@@ -35,6 +61,17 @@ android {
         }
     }
 
+    signingConfigs {
+        if (signingValues.isNotEmpty()) {
+            create("release") {
+                storeFile = rootProject.file(signingValues.getValue("storeFile"))
+                storePassword = signingValues.getValue("storePassword")
+                keyAlias = signingValues.getValue("keyAlias")
+                keyPassword = signingValues.getValue("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             // librtlsdr and libusb optimised in debug builds too: streaming needs the speed
@@ -42,6 +79,8 @@ android {
         }
         release {
             isMinifyEnabled = true
+            // null (unsigned) without signing values
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

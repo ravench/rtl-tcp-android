@@ -12,6 +12,8 @@ data class ServerStatus(
     val port: Int = ServerConfig.DEFAULT_PORT,
     /** null = all interfaces. */
     val bindAddress: String? = null,
+    /** Connections from outside the local network are refused. */
+    val localNetworkOnly: Boolean = true,
     /** Why the port cannot be bound (retried with backoff); null when fine. */
     val bindError: String? = null,
     val deviceState: DeviceState = DeviceState.Stopped,

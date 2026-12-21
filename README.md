@@ -97,7 +97,31 @@ phone.
   screen and the notification say when the phone has no network address ("Wi-Fi is off or
   Android suspended it"). On the test phone a forced deep Doze cut Wi-Fi; the client dropped,
   and the server carried on by itself once the network was back.
-- **Clients find it.** The server announces itself with DNS-SD (mDNS) as `_rtl_tcp._tcp`.
+- **Clients find it.** The server announces itself with DNS-SD (mDNS) as `_rtl_tcp._tcp`, as
+  long as it has an address on the local network that it serves.
+
+## Who can connect
+
+`rtl_tcp` has no password, so by default the server serves the **local network only**:
+
+- Clients on Wi-Fi, Ethernet, the phone's own hotspot and USB tethering are served, and so are
+  programs on the phone itself (also through `adb forward`).
+- Connections that arrive over mobile data or a VPN are closed at once, without a header.
+- So are clients with a public address outside the phone's own subnet. A global IPv6 address on
+  Wi-Fi is therefore not open to the internet, and neither is a port that the router forwards
+  (unless the router replaces the sender's address with its own).
+
+A refused connection does not count as a client, never replaces one and takes no waiting place;
+the log says why it was refused. The check is made for every new connection with the networks as
+they are at that moment, so it follows network changes and never touches a client that is
+already streaming. The hotspot and USB tethering are no networks to Android's
+`ConnectivityManager`; interfaces it does not know are judged by their name (`rmnet`, `ccmni`,
+`tun` and so on are refused). The port is still visible as open from outside, because Android
+accepts a connection before the app can look at it.
+
+The settings also offer one fixed address, which serves everyone who can reach it (choose the
+VPN address to serve a VPN), and "All networks", which serves everyone, also over mobile data.
+With a fixed address the server is announced only if that is an IPv4 address on the local network.
 
 ## Supported sticks
 
@@ -230,10 +254,12 @@ Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
 - [x] Continuous reading for 29 hours (2026-12-17 12:47 to 2026-12-18 17:30): no restart, no recovery step, no read stopped
 - [x] Streaming with the screen off for 30 minutes (2026-12-18, continuous reading): 1.920 MS/s on average, largest gap 89 ms at the start and 14 to 30 ms after that, no drops
 - [x] Quick reconnects with continuous reading (2026-12-18): 8 clients with 0.3 s pauses, each at full rate at once, no read stopped
+- [x] Local network only (2026-12-21, Android 16 emulator, release build, no stick): loopback and Wi-Fi are served; a client from outside over the mobile interface is closed within 10 ms; address and announcement follow Wi-Fi off and on
 
 Still open:
 
 - [ ] The minified release build with a stick (on an Android 16 emulator without a stick it starts, listens and comes back after an app update, 2026-12-21)
+- [ ] Local network only with a real hotspot, USB tethering, a VPN and mobile data (only unit tests and the emulator so far)
 - [ ] Unplugging and re-plugging the stick while a client is connected (without a client the stick was re-opened by itself after a re-plug, 2026-12-15)
 - [ ] RTL-SDR Blog V4 stick
 - [ ] Start on boot (after the first unlock)
@@ -270,9 +296,8 @@ Still open:
   keeps retrying. The stick was re-opened by itself after the re-plug.
 - One streaming client at a time, as with `rtl_tcp`.
 - No authentication and no encryption, as in `rtl_tcp` itself: anyone who can reach the port
-  can receive the samples and retune the stick. Use it on trusted networks only. With "Listen on
-  address" empty the server listens on every network of the phone, mobile data included; enter
-  the Wi-Fi address to limit it.
+  can receive the samples and retune the stick. Use it on trusted networks only. By default
+  only the local network is served; see [Who can connect](#who-can-connect).
 - Wi-Fi power save: from Android 14 the high-performance Wi-Fi lock is mapped to the
   low-latency lock, which only acts while the screen is on. With the screen off, Wi-Fi may
   enter power save and the throughput may drop.

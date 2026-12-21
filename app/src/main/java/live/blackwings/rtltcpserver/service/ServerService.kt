@@ -29,6 +29,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import live.blackwings.rtltcpserver.MainActivity
 import live.blackwings.rtltcpserver.R
+import live.blackwings.rtltcpserver.core.ServerStatus
 import live.blackwings.rtltcpserver.settings.SettingsStore
 import live.blackwings.rtltcpserver.usb.UsbSticks
 import kotlinx.coroutines.CoroutineScope
@@ -149,22 +150,26 @@ class ServerService : Service() {
         registerReceivers()
         registerNetworkCallback()
         runtime.refreshAddresses()
-        if (runtime.addresses.value.isEmpty()) runtime.log.add(NO_NETWORK_LOG)
-        updatePowerState(logChanges = false)
         val config = store.load().toConfig()
+        // the engine's status does not have the new settings yet
+        val starting = ServerStatus(bindAddress = config.bindAddress, localNetworkOnly = config.localNetworkOnly)
+        if (runtime.addresses.value.served(starting).isEmpty()) runtime.log.add(NO_NETWORK_LOG)
+        updatePowerState(logChanges = false)
+        main.postDelayed(networkChanged, NETWORK_POLL_MS)
         val engine = runtime.engine
         runtime.control.execute { engine.start(config) }
 
         s.launch {
-            combine(engine.status, runtime.addresses) { st, a -> NotificationState.of(st, a) }
+            combine(engine.status, runtime.addresses) { st, a -> NotificationState.of(st, a.served(st)) }
                 // the engine is started on the control thread: "stopped" here means "starting"
                 .map { if (it == NotificationState.Stopped) NotificationState.Starting else it }
                 .distinctUntilChanged()
                 .collect { updateNotification(it) }
         }
         s.launch {
-            engine.status
-                .map { st -> Triple(st.port.takeIf { st.running && st.listening }, st.device?.tunerName, st.device?.gainCount) }
+            combine(engine.status, runtime.addresses) { st, a ->
+                Triple(st.port.takeIf { st.running && st.listening && a.announced(st) }, st.device?.tunerName, st.device?.gainCount)
+            }
                 .distinctUntilChanged()
                 // a change of the tuner alone only updates what the next registration sends
                 .collect { (port, tuner, gains) -> nsd.update(port, tuner, gains) }
@@ -297,10 +302,14 @@ class ServerService : Service() {
 
     // ---- network ----
 
-    private val networkChanged = Runnable {
-        val before = runtime.addresses.value
+    private val networkChanged: Runnable = Runnable {
+        if (scope == null) return@Runnable // shut down; ends the polling too
+        val status = runtime.engine.status.value
+        val addressesBefore = runtime.addresses.value
         runtime.refreshAddresses()
-        val now = runtime.addresses.value
+        val addressesNow = runtime.addresses.value
+        val before = addressesBefore.served(status)
+        val now = addressesNow.served(status)
         if (now != before) {
             runtime.log.add(
                 when {
@@ -309,9 +318,16 @@ class ServerService : Service() {
                     else -> "network addresses: ${now.joinToString()}"
                 },
             )
-            // announce again on the new network (or retry a failed announcement now)
+        }
+        // Announce again on the new network (or retry a failed announcement now). When the first
+        // local address comes or the last one goes, the collector in startServer does it.
+        if (addressesNow.local != addressesBefore.local &&
+            addressesBefore.announced(status) && addressesNow.announced(status)
+        ) {
             nsd.networkChanged()
         }
+        // the phone's own hotspot and USB tethering come and go without a network callback
+        scheduleNetworkCheck(NETWORK_POLL_MS)
     }
 
     private fun registerNetworkCallback() {
@@ -334,9 +350,9 @@ class ServerService : Service() {
     }
 
     /** Callbacks come in bursts on a binder thread; settle for a second on the main thread. */
-    private fun scheduleNetworkCheck() {
+    private fun scheduleNetworkCheck(delayMs: Long = NETWORK_SETTLE_MS) {
         main.removeCallbacks(networkChanged)
-        main.postDelayed(networkChanged, NETWORK_SETTLE_MS)
+        main.postDelayed(networkChanged, delayMs)
     }
 
     private fun unregisterNetworkCallback() {
@@ -402,7 +418,8 @@ class ServerService : Service() {
         private const val PROBLEM_CHANNEL_ID = "problems"
         private const val PROBLEM_NOTIFICATION_ID = 2
         private const val NETWORK_SETTLE_MS = 1_000L
-        private const val NO_NETWORK_LOG = "No network — Wi-Fi is off or Android suspended it"
+        private const val NETWORK_POLL_MS = 10_000L
+        private const val NO_NETWORK_LOG = "No local network — Wi-Fi is off or Android suspended it"
 
         /** Starts (or resumes) the server; false if Android did not allow it (logged). */
         fun start(context: Context): Boolean = try {

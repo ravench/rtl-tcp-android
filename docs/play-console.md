@@ -42,7 +42,8 @@ Why: the developer receives nothing, and there are no SDKs that send data. Googl
 "collect" as transmitting *user data* off the device. What leaves the phone is:
 
 - radio samples from the USB receiver, sent to a program that the user connects to the server.
-  They are not one of the listed data types, and the transfer is the function the user starts;
+  They are not one of the listed data types, and the transfer is the function the user starts.
+  By default the app accepts connections from the local network only;
 - the DNS-SD announcement in the local network with the phone's model name, address and port. It
   contains no name, account or persistent identifier.
 

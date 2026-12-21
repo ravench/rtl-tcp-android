@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit
 class ServerEngine(
     private val provider: DeviceProvider,
     val log: EventLog = EventLog(),
+    /** Used with ServerConfig.localNetworkOnly. The default knows no network: only the phone itself. */
+    private val filter: ConnectionFilter = LocalNetworkRule { emptyList() },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private class Run(
@@ -45,7 +47,7 @@ class ServerEngine(
         lateinit var r: Run
         val onChange = { publish(r) }
         val device = DeviceController(config, provider, log, queue, onChange)
-        val clients = ClientServer(config, log, queue, device, clock, onChange)
+        val clients = ClientServer(config, log, queue, device, filter, clock, onChange)
         r = Run(config, queue, device, clients, clock())
         run = r
         log.add("server starting (port ${config.port}, start ${device.tuner.summary()})")
@@ -137,6 +139,7 @@ class ServerEngine(
             listening = c.listening,
             port = c.port,
             bindAddress = r.config.bindAddress,
+            localNetworkOnly = r.config.localNetworkOnly,
             bindError = c.bindError,
             deviceState = deviceState,
             deviceError = d.lastError,

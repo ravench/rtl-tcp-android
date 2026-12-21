@@ -88,10 +88,27 @@ class SettingsValidationTest {
     }
 
     @Test
+    fun allNetworksIsAnExplicitChoice() {
+        for (s in listOf(ServerSettings.ALL_NETWORKS, "::", "0:0:0:0:0:0:0:0", "::0", "::ffff:0.0.0.0")) {
+            val c = ServerSettings(bindAddress = s).toConfig()
+            assertTrue(s, V.isAllNetworks(s))
+            assertEquals(s, null, c.bindAddress)
+            assertFalse(s, c.localNetworkOnly)
+        }
+        for (s in listOf("", " ", "192.168.1.20", "::1", "phone.local")) assertFalse(s, V.isAllNetworks(s))
+        val one = ServerSettings(bindAddress = "192.168.1.20").toConfig()
+        assertEquals("192.168.1.20", one.bindAddress)
+        assertFalse(one.localNetworkOnly) // one address serves whoever reaches it
+    }
+
+    @Test
     fun configFromSettings() {
         val c = ServerSettings(port = 5555, bindAddress = "", startGainTenthsDb = 300).toConfig()
         assertEquals(5555, c.port)
+        // empty, the default: every interface, but only the local network is served
+        assertEquals("", ServerSettings().bindAddress)
         assertEquals(null, c.bindAddress)
+        assertTrue(c.localNetworkOnly)
         assertEquals(300, c.startGain)
         assertEquals(true, c.readWhileIdle) // keep streaming is the default
         assertEquals(false, ServerSettings(keepStreaming = false).toConfig().readWhileIdle)

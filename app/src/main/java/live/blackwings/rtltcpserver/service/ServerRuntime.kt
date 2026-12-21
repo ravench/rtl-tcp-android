@@ -4,6 +4,7 @@ package live.blackwings.rtltcpserver.service
 import android.content.Context
 import android.util.Log
 import live.blackwings.rtltcpserver.core.EventLog
+import live.blackwings.rtltcpserver.core.LocalNetworkRule
 import live.blackwings.rtltcpserver.core.ServerEngine
 import live.blackwings.rtltcpserver.usb.UsbSticks
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,14 +22,15 @@ class ServerRuntime private constructor(context: Context) {
         listener = { Log.i(TAG, it.message) }
     }
     val sticks = UsbSticks(context) { log.add(it) }
-    val engine = ServerEngine(sticks, log)
+    private val networks = PhoneNetworks(context)
+    val engine = ServerEngine(sticks, log, LocalNetworkRule(networks::interfaces))
 
     /** Start and stop block while threads end; they run here, in order, off the main thread. */
     val control: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "rtltcp-control").apply { isDaemon = true } }
 
-    private val _addresses = MutableStateFlow<List<String>>(emptyList())
+    private val _addresses = MutableStateFlow(PhoneAddresses())
     /** Up, non-loopback IPv4 addresses of this device. */
-    val addresses: StateFlow<List<String>> = _addresses.asStateFlow()
+    val addresses: StateFlow<PhoneAddresses> = _addresses.asStateFlow()
 
     private val _discoveryName = MutableStateFlow<String?>(null)
     /** The DNS-SD name as registered (null while not announced). */
@@ -52,7 +54,8 @@ class ServerRuntime private constructor(context: Context) {
     val serviceProblem: StateFlow<String?> = _serviceProblem.asStateFlow()
 
     fun refreshAddresses() {
-        _addresses.value = NetAddresses.current()
+        // unreadable for a moment: keep the last ones
+        networks.interfaces()?.let { _addresses.value = NetAddresses.of(it) }
     }
 
     fun setDiscoveryName(name: String?) {

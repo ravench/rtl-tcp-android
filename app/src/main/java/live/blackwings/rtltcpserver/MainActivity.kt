@@ -137,11 +137,19 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
+        // while stopped: what the next start will serve
+        val config = settings.toConfig()
+        val shown = if (status.running) {
+            status
+        } else {
+            status.copy(port = config.port, bindAddress = config.bindAddress, localNetworkOnly = config.localNetworkOnly)
+        }
         MainScreen(
             ScreenState(
-                status = status,
+                status = shown,
                 log = log,
-                addresses = addresses,
+                addresses = addresses.served(shown),
+                allAddresses = addresses.all,
                 discoveryName = discoveryName,
                 serviceProblem = problem,
                 batteryExempt = exempt,

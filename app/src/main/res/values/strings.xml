@@ -32,7 +32,7 @@
     <!-- server section -->
     <string name="section_server">Server</string>
     <string name="label_addresses">Address</string>
-    <string name="no_network">No network — Wi-Fi is off or Android suspended it</string>
+    <string name="no_network">No local network — Wi-Fi is off or Android suspended it</string>
     <string name="doze_hint">Android is in Doze (deep sleep) or battery saver, and this app is not exempt from battery optimisation: this is why the network may stop.</string>
     <string name="label_bind_error">Problem</string>
     <string name="label_discovery">Announced as</string>
@@ -105,7 +105,11 @@
     <string name="section_settings">Settings</string>
     <string name="settings_next_start">Changes apply at the next start of the server.</string>
     <string name="setting_port">Port</string>
-    <string name="setting_bind">Listen on address (empty: all)</string>
+    <string name="setting_bind">Listen on address (optional)</string>
+    <string name="bind_local">Local network only</string>
+    <string name="bind_all">All networks</string>
+    <string name="setting_bind_local_hint">Serves Wi-Fi, Ethernet, the phone\'s hotspot and USB tethering. Refuses mobile data, VPNs and internet addresses.</string>
+    <string name="setting_bind_all_warning">There is no password: anyone who can reach the phone, also over mobile data or a VPN, can use the stick.</string>
     <string name="setting_frequency">Start frequency (MHz)</string>
     <string name="setting_sample_rate">Start sample rate (MS/s)</string>
     <string name="setting_auto_gain">Automatic gain at start</string>

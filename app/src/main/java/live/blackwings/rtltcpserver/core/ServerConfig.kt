@@ -7,6 +7,8 @@ data class ServerConfig(
     val port: Int = DEFAULT_PORT,
     /** Address to listen on, e.g. "127.0.0.1"; null = all interfaces. */
     val bindAddress: String? = null,
+    /** Close connections from outside the local network at once (the engine's ConnectionFilter). */
+    val localNetworkOnly: Boolean = true,
     /** Hz. */
     val startFrequency: Long = DEFAULT_FREQUENCY,
     val startSampleRate: Int = DEFAULT_SAMPLE_RATE,

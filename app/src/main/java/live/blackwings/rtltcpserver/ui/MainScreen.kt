@@ -4,6 +4,8 @@ package live.blackwings.rtltcpserver.ui
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,7 +61,10 @@ import java.util.Locale
 data class ScreenState(
     val status: ServerStatus,
     val log: List<LogEntry>,
+    /** Where clients reach the server as it runs. */
     val addresses: List<String>,
+    /** All of the phone's addresses, to pick one from. */
+    val allAddresses: List<String>,
     val discoveryName: String?,
     val serviceProblem: String?,
     val batteryExempt: Boolean,
@@ -94,7 +99,7 @@ fun MainScreen(state: ScreenState, actions: ScreenActions) {
             StickSection(state, actions)
             if (state.status.running) StreamSection(state.status)
             LogSection(state.log, actions)
-            SettingsSection(state.settings, state.status.running, state.addresses, actions)
+            SettingsSection(state.settings, state.status.running, state.allAddresses, actions)
             AboutSection(state.versionName)
         }
     }
@@ -369,6 +374,7 @@ private fun errorText(e: SettingError): String = stringResource(
     },
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsSection(saved: ServerSettings, running: Boolean, addresses: List<String>, actions: ScreenActions) {
     var port by rememberSaveable { mutableStateOf(saved.port.toString()) }
@@ -397,16 +403,27 @@ private fun SettingsSection(saved: ServerSettings, running: Boolean, addresses: 
         }
         NumberField(stringResource(R.string.setting_port), port, pPort, KeyboardType.Number) { port = it; message = null }
         NumberField(stringResource(R.string.setting_bind), bind, pBind, KeyboardType.Uri) { bind = it; message = null }
-        if (addresses.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (a in listOf("") + addresses) {
-                    FilterChip(
-                        selected = bind.trim() == a,
-                        onClick = { bind = a; message = null },
-                        label = { Text(a.ifEmpty { "*" }) },
-                    )
-                }
+        val allNetworks = SettingsValidation.isAllNetworks(bind)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val choices = listOf(
+                "" to stringResource(R.string.bind_local),
+                ServerSettings.ALL_NETWORKS to stringResource(R.string.bind_all),
+            ) + addresses.map { it to it }
+            for ((value, label) in choices) {
+                FilterChip(
+                    selected = if (value == ServerSettings.ALL_NETWORKS) allNetworks else bind.trim() == value,
+                    onClick = { bind = value; message = null },
+                    label = { Text(label) },
+                )
             }
+        }
+        if (bind.isBlank()) Hint(stringResource(R.string.setting_bind_local_hint))
+        if (allNetworks) {
+            Text(
+                stringResource(R.string.setting_bind_all_warning),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
         NumberField(stringResource(R.string.setting_frequency), freq, pFreq, KeyboardType.Decimal) { freq = it; message = null }
         NumberField(stringResource(R.string.setting_sample_rate), rate, pRate, KeyboardType.Decimal) { rate = it; message = null }

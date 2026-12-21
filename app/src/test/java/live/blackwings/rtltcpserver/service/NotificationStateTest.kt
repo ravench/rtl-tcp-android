@@ -3,9 +3,14 @@ package live.blackwings.rtltcpserver.service
 
 import live.blackwings.rtltcpserver.core.ClientStatus
 import live.blackwings.rtltcpserver.core.DeviceState
+import live.blackwings.rtltcpserver.core.InterfaceAddress
+import live.blackwings.rtltcpserver.core.NetInterface
 import live.blackwings.rtltcpserver.core.ServerStatus
+import live.blackwings.rtltcpserver.core.Transport
 import live.blackwings.rtltcpserver.core.TunerState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 
@@ -77,19 +82,38 @@ class NotificationStateTest {
 
     @Test
     fun addressSelection() {
-        fun ip(s: String) = InetAddress.getByName(s)
-        val list = NetAddresses.ipv4(
+        fun ni(name: String, vararg ips: String, up: Boolean = true, loopback: Boolean = false, transport: Transport = Transport.UNKNOWN) =
+            NetInterface(name, up = up, loopback = loopback, transport = transport, addresses = ips.map { InterfaceAddress(InetAddress.getByName(it), 24) })
+        val a = NetAddresses.of(
             listOf(
-                NetAddresses.Interface(up = true, loopback = true, addresses = listOf(ip("127.0.0.1"))),
-                NetAddresses.Interface(up = true, loopback = false, addresses = listOf(ip("100.64.1.2"), ip("fe80::1"))),
-                NetAddresses.Interface(up = true, loopback = false, addresses = listOf(ip("192.168.1.20"))),
-                NetAddresses.Interface(up = false, loopback = false, addresses = listOf(ip("10.1.1.1"))),
-                NetAddresses.Interface(up = true, loopback = false, addresses = listOf(ip("192.168.1.20"))),
+                ni("lo", "127.0.0.1", loopback = true),
+                ni("rmnet0", "100.64.1.2", "fe80::1", transport = Transport.MOBILE),
+                ni("wlan0", "192.168.1.20", transport = Transport.LOCAL),
+                ni("wlan1", "10.1.1.1", up = false),
+                ni("wlan2", "192.168.43.1"), // the phone's hotspot
+                ni("tun0", "10.8.0.2", transport = Transport.VPN),
             ),
         )
-        assertEquals(listOf("192.168.1.20", "100.64.1.2"), list)
-        assertEquals(listOf("192.168.1.20:1234", "100.64.1.2:1234"), NetAddresses.listening(list, null, 1234))
-        assertEquals(listOf("10.0.0.5:1234"), NetAddresses.listening(list, "10.0.0.5", 1234))
-        assertEquals(listOf("[fe80::2]:1234"), NetAddresses.listening(list, "fe80::2", 1234))
+        assertEquals(listOf("10.8.0.2", "192.168.1.20", "192.168.43.1", "100.64.1.2"), a.all)
+        assertEquals(listOf("192.168.1.20", "192.168.43.1"), a.local)
+        assertEquals(a.local, a.served(ServerStatus()))
+        assertEquals(a.all, a.served(ServerStatus(localNetworkOnly = false)))
+        assertEquals(listOf("192.168.1.20:1234", "192.168.43.1:1234"), NetAddresses.listening(a.local, null, 1234))
+        assertEquals(listOf("10.0.0.5:1234"), NetAddresses.listening(a.all, "10.0.0.5", 1234))
+        assertEquals(listOf("[fe80::2]:1234"), NetAddresses.listening(a.all, "fe80::2", 1234))
+    }
+
+    @Test
+    fun announcedOnlyWithAServedLocalAddress() {
+        val both = PhoneAddresses(all = listOf("192.168.1.20", "100.64.1.2"), local = listOf("192.168.1.20"))
+        val mobileOnly = PhoneAddresses(all = listOf("100.64.1.2"))
+        assertTrue(both.announced(ServerStatus()))
+        assertTrue(both.announced(ServerStatus(localNetworkOnly = false)))
+        assertFalse(mobileOnly.announced(ServerStatus()))
+        assertFalse(mobileOnly.announced(ServerStatus(localNetworkOnly = false)))
+        // one fixed address: the announcement would name the Wi-Fi address
+        fun bound(ip: String) = ServerStatus(bindAddress = ip, localNetworkOnly = false)
+        assertTrue(both.announced(bound("192.168.1.20")))
+        for (ip in listOf("100.64.1.2", "127.0.0.1", "fe80::2")) assertFalse(ip, both.announced(bound(ip)))
     }
 }

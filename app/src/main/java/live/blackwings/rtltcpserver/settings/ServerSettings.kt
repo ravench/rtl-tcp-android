@@ -7,11 +7,13 @@ import androidx.core.content.edit
 import live.blackwings.rtltcpserver.core.ServerConfig
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.net.InetAddress
+import java.net.UnknownHostException
 
 /** The user's settings. They apply when the server starts. */
 data class ServerSettings(
     val port: Int = ServerConfig.DEFAULT_PORT,
-    /** Empty = all interfaces. */
+    /** Empty = the local network only; [ALL_NETWORKS] (or "::") = every network; else one address. */
     val bindAddress: String = "",
     val startFrequencyHz: Long = ServerConfig.DEFAULT_FREQUENCY,
     val startSampleRate: Int = ServerConfig.DEFAULT_SAMPLE_RATE,
@@ -23,12 +25,17 @@ data class ServerSettings(
 ) {
     fun toConfig() = ServerConfig(
         port = port,
-        bindAddress = bindAddress.ifBlank { null },
+        bindAddress = bindAddress.takeIf { it.isNotBlank() && !SettingsValidation.isAllNetworks(it) },
+        localNetworkOnly = bindAddress.isBlank(),
         startFrequency = startFrequencyHz,
         startSampleRate = startSampleRate,
         startGain = startGainTenthsDb,
         readWhileIdle = keepStreaming,
     )
+
+    companion object {
+        const val ALL_NETWORKS = "0.0.0.0"
+    }
 }
 
 enum class SettingError {
@@ -68,11 +75,23 @@ object SettingsValidation {
         return if (v in MIN_PORT..MAX_PORT) Parsed.Ok(v) else Parsed.Invalid(SettingError.PORT_RANGE)
     }
 
-    /** Empty = all interfaces; otherwise an IPv4 or IPv6 literal (no host names: no DNS). */
+    /** Empty = the local network only; otherwise an IPv4 or IPv6 literal (no host names: no DNS). */
     fun bindAddress(text: String): Parsed<String> {
         val t = text.trim()
         if (t.isEmpty()) return Parsed.Ok("")
         return if (isIpv4Literal(t) || isIpv6Literal(t)) Parsed.Ok(t) else Parsed.Invalid(SettingError.ADDRESS_SYNTAX)
+    }
+
+    /** An "any" address (0.0.0.0, ::) stands for all networks. */
+    fun isAllNetworks(text: String): Boolean {
+        val t = text.trim()
+        // a checked literal: getByName does not ask a name server
+        return (isIpv4Literal(t) || isIpv6Literal(t)) &&
+            try {
+                InetAddress.getByName(t).isAnyLocalAddress
+            } catch (_: UnknownHostException) {
+                false
+            }
     }
 
     fun frequencyMhz(text: String): Parsed<Long> {

@@ -22,11 +22,12 @@ switched on:
   the name "rtl_tcp on" followed by the model name of your phone, its local address and the
   port.
 
-As with `rtl_tcp` itself, there is no password and no encryption. Anyone who can reach the
-phone in the network can connect, receive the samples and change the stick's settings. The
-server listens on all of the phone's network connections unless you enter one address under
-"Listen on address". If a router, a VPN or a public address on mobile data makes the port
-reachable from outside, this applies there as well. Use the app only in networks you trust.
+As with `rtl_tcp` itself, there is no password and no encryption. Anyone who can
+connect receives the samples and can change the stick's settings. By default the app serves only
+the local network (Wi-Fi, Ethernet, the phone's hotspot, USB tethering) and closes connections
+that arrive over mobile data or a VPN or come from a public internet address. If you choose "All
+networks" or a fixed address in the settings, everyone who can reach the phone there can
+connect. Use the app only in networks you trust.
 
 Radio samples can contain whatever is transmitted on the frequency that is set. The app does
 not decode, record or store them.

@@ -32,6 +32,7 @@ sealed interface NotificationState {
     data class Streaming(val clientHost: String, val sampleRate: Int) : NotificationState
 
     companion object {
+        /** [addresses]: the ones served, see [PhoneAddresses.served]. */
         fun of(status: ServerStatus, addresses: List<String>): NotificationState {
             if (!status.running) return Stopped
             if (status.bindError != null) return PortError(status.port)
@@ -48,7 +49,7 @@ sealed interface NotificationState {
             if (status.deviceState == DeviceState.Failed) return StickError
             status.client?.let { return Streaming(hostOf(it.address), status.tuner.sampleRate) }
             if (!status.listening) return Starting
-            val host = status.bindAddress?.takeIf { it.isNotBlank() && it != "0.0.0.0" } ?: addresses.firstOrNull()
+            val host = status.bindAddress?.takeIf { it.isNotBlank() } ?: addresses.firstOrNull()
             return Listening(host, status.port)
         }
 

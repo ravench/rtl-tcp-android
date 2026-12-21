@@ -4,5 +4,5 @@ First beta version.
 - Keeps running with the screen off
 - Keeps reading from the stick between clients, because some phones' USB drivers can hang or crash when a read stops
 
-No password and no encryption: use it only in networks you trust.
+No password and no encryption: use it only in networks you trust. By default only the local network is served.
 Tested on one phone so far (Android 10, R820T stick).

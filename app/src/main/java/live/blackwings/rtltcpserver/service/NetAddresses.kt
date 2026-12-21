@@ -1,20 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package live.blackwings.rtltcpserver.service
 
+import live.blackwings.rtltcpserver.core.NetInterface
+import live.blackwings.rtltcpserver.core.ServerStatus
 import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.NetworkInterface
 
-/** The addresses clients can reach the server at. */
+/** The phone's IPv4 addresses (not loopback). */
+data class PhoneAddresses(
+    /** On every network. */
+    val all: List<String> = emptyList(),
+    /** On the local network: Wi-Fi, Ethernet, hotspot, USB tethering. */
+    val local: List<String> = emptyList(),
+) {
+    /** The ones a client can use with the server as it runs, or last ran. */
+    fun served(status: ServerStatus): List<String> =
+        if (status.bindAddress == null && status.localNetworkOnly) local else all
+
+    /**
+     * Whether to announce the server with DNS-SD. The announcement goes out on the local
+     * networks and names the phone's address there, so it needs a local address, and with one
+     * fixed address it must be that one.
+     */
+    fun announced(status: ServerStatus): Boolean =
+        status.bindAddress?.let { it in local } ?: local.isNotEmpty()
+}
+
+/** The addresses clients can reach the server at. Pure. */
 object NetAddresses {
-    /** What matters of a network interface; lets the selection be tested without one. */
-    data class Interface(val up: Boolean, val loopback: Boolean, val addresses: List<InetAddress>)
+    fun of(interfaces: List<NetInterface>) = PhoneAddresses(
+        all = ipv4(interfaces),
+        local = ipv4(interfaces.filter { it.notLocal == null }),
+    )
 
-    /** Up, non-loopback IPv4 addresses, sorted and without duplicates. Pure. */
-    fun ipv4(interfaces: List<Interface>): List<String> =
+    /** Up, non-loopback IPv4 addresses, sorted and without duplicates. */
+    private fun ipv4(interfaces: List<NetInterface>): List<String> =
         interfaces.asSequence()
             .filter { it.up && !it.loopback }
             .flatMap { it.addresses.asSequence() }
+            .map { it.address }
             .filterIsInstance<Inet4Address>()
             .filter { !it.isLoopbackAddress && !it.isAnyLocalAddress }
             .mapNotNull { it.hostAddress }
@@ -22,12 +45,9 @@ object NetAddresses {
             .sortedWith(compareBy<String> { !isPrivate(it) }.thenBy { it })
             .toList()
 
-    /**
-     * Addresses to show: the bind address if one is set (all interfaces otherwise), each with
-     * the port. Pure.
-     */
-    fun listening(all: List<String>, bindAddress: String?, port: Int): List<String> {
-        val hosts = if (bindAddress.isNullOrBlank() || bindAddress == "0.0.0.0" || bindAddress == "::") all else listOf(bindAddress)
+    /** Addresses to show: the bind address if one is set, else [served], each with the port. */
+    fun listening(served: List<String>, bindAddress: String?, port: Int): List<String> {
+        val hosts = if (bindAddress.isNullOrBlank()) served else listOf(bindAddress)
         return hosts.map { if (it.contains(':')) "[$it]:$port" else "$it:$port" }
     }
 
@@ -36,20 +56,5 @@ object NetAddresses {
         val p = ip.split('.').mapNotNull { it.toIntOrNull() }
         if (p.size != 4) return false
         return p[0] == 10 || (p[0] == 172 && p[1] in 16..31) || (p[0] == 192 && p[1] == 168)
-    }
-
-    /** Reads the device's interfaces; empty on error. */
-    fun current(): List<String> = try {
-        ipv4(
-            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().map { ni ->
-                Interface(
-                    up = runCatching { ni.isUp }.getOrDefault(false),
-                    loopback = runCatching { ni.isLoopback }.getOrDefault(true),
-                    addresses = ni.inetAddresses.toList(),
-                )
-            },
-        )
-    } catch (_: Exception) {
-        emptyList()
     }
 }

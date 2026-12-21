@@ -28,7 +28,9 @@ class ServerEngineTest(private val readWhileIdle: Boolean) {
     }
 
     private val provider = FakeProvider()
-    private val engine = ServerEngine(provider)
+    /** Set: connections are refused for this reason (all test clients come from loopback). */
+    @Volatile private var refuse: String? = null
+    private val engine = ServerEngine(provider, filter = { _, _ -> refuse })
     private val clients = mutableListOf<TestClient>()
 
     private val config = ServerConfig(
@@ -222,6 +224,47 @@ class ServerEngineTest(private val readWhileIdle: Boolean) {
         assertEquals(1, status.clientsServed)
         assertTrue(status.client?.streaming == true)
         assertTrue(status.client!!.address.isNotEmpty())
+    }
+
+    @Test
+    fun refusedConnectionsAreNoClientsAndDisturbNobody() {
+        startAndListen(config.copy(takeoverIdleMs = 60_000, busyHoldMs = 3_000, maxBusyHeld = 1))
+        val c = streamingClient()
+        refuse = "it came over mobile data"
+        repeat(5) {
+            val t0 = System.nanoTime()
+            assertEquals(0L, connect().bytesUntilClosed(1_000))
+            assertTrue("closed at once", System.nanoTime() - t0 < 500_000_000L)
+        }
+        c.readAtLeast(100_000)
+        assertEquals(1, status.clientsServed)
+        assertEquals(0, status.busyRejected)
+        assertEquals("logged once", 1, Regex("refused 127.0.0.1:\\d+: it came over mobile data").findAll(log()).count())
+        // the one place for a waiting connection is still free
+        refuse = null
+        connect()
+        waitFor("held, not closed at once") { log().contains("held without data") }
+    }
+
+    @Test
+    fun refusedConnectionsDoNotReplaceAWaitingClient() {
+        provider.available = false
+        startAndListen(config.copy(deviceWaitTimeoutMs = 3_000))
+        connect()
+        waitFor("client waits for the stick") { status.client != null }
+        val waiting = status.client!!.address
+        refuse = "it has a public address"
+        assertEquals(0L, connect().bytesUntilClosed(1_000))
+        assertEquals(waiting, status.client?.address)
+        assertFalse(log().contains("replaces"))
+    }
+
+    @Test
+    fun withoutTheRestrictionTheFilterIsNotAsked() {
+        refuse = "never"
+        startAndListen(config.copy(localNetworkOnly = false))
+        assertFalse(status.localNetworkOnly)
+        streamingClient()
     }
 
     @Test

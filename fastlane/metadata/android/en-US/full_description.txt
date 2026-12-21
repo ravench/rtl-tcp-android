@@ -21,7 +21,7 @@ WHAT IT DOES
 KNOW THE LIMITS
 
 - One client at a time.
-- No password and no encryption, as with rtl_tcp itself: everyone in the network can receive the samples and retune the stick. Use it only in networks you trust.
+- No password and no encryption, as with rtl_tcp itself: everyone in the network can receive the samples and retune the stick. Use it only in networks you trust. By default the app serves the local network only and refuses connections over mobile data or a VPN.
 - The USB drivers of some phones can hang or crash when reading from a stick stops. On the test phone this once blocked USB until a restart, and once the phone restarted by itself. The app therefore keeps reading between clients, but stopping the server or pulling out the stick still ends a read.
 - It uses more power than an idle phone, also while no client is connected. Plan for a charger.
 - Not tested yet: starting with the phone, battery saver, pulling out the stick while a client is connected, Android 14 and newer, and the RTL-SDR Blog V4 stick.

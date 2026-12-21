@@ -74,6 +74,7 @@ internal class ClientServer(
     private val log: EventLog,
     private val queue: SampleQueue,
     private val device: DeviceController,
+    private val filter: ConnectionFilter,
     private val clock: () -> Long,
     private val onChange: () -> Unit,
 ) {
@@ -95,6 +96,9 @@ internal class ClientServer(
     private val lock = Any()
     private var serverSocket: ServerSocket? = null // guarded by lock
     private val threads = ArrayList<Thread>() // guarded by itself
+    // the last refused connection that was logged; accept thread only
+    private var refusedLogged = ""
+    private var refusedLoggedNanos = 0L
     private val extraSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     @Volatile private var lastWriter: Thread? = null
 
@@ -237,6 +241,15 @@ internal class ClientServer(
     private fun accepted(s: Socket) {
         val address = (s.remoteSocketAddress as? InetSocketAddress)
             ?.let { "${it.address.hostAddress}:${it.port}" } ?: s.remoteSocketAddress.toString()
+        // before anything else: a refused connection is no client and takes no place
+        if (config.localNetworkOnly) {
+            val refusal = filter.refusal(s.localAddress, s.inetAddress)
+            if (refusal != null) {
+                closeQuietly(s)
+                logRefused(address, refusal)
+                return
+            }
+        }
         s.tcpNoDelay = true
         s.keepAlive = true
         if (!active) {
@@ -266,6 +279,16 @@ internal class ClientServer(
         val previous = lastWriter
         val writer = spawn("rtltcp-writer") { writerLoop(session, previous) }
         if (writer == null) endSession(session, "server stopped") else lastWriter = writer
+    }
+
+    /** Repeated attempts from one address are logged once a minute, so they do not flood the log. */
+    private fun logRefused(address: String, refusal: String) {
+        val key = address.substringBeforeLast(':') + refusal
+        val now = System.nanoTime()
+        if (key == refusedLogged && now - refusedLoggedNanos < REFUSED_LOG_NANOS) return
+        refusedLogged = key
+        refusedLoggedNanos = now
+        log.add("refused $address: $refusal; only the local network is served (see Settings)")
     }
 
     /** Why [cur] may be replaced by a new connection; null if it is a live streaming client. */
@@ -419,7 +442,11 @@ internal class ClientServer(
         onChange()
     }
 
-    private fun where(p: Int) = "${config.bindAddress ?: "*"}:$p"
+    private fun where(p: Int) = when {
+        config.bindAddress != null -> "${config.bindAddress}:$p"
+        config.localNetworkOnly -> "port $p, local network only"
+        else -> "port $p, all networks"
+    }
 
     private fun closeQuietly(c: AutoCloseable?) {
         try {
@@ -436,6 +463,7 @@ internal class ClientServer(
         const val EPOCH_POLL_MS = 10L
         const val WRITER_HANDOVER_MS = 1_000L
         const val ACCEPT_ERROR_PAUSE_MS = 200L
+        const val REFUSED_LOG_NANOS = 60_000_000_000L
         const val RATE_WINDOW_NANOS = 1_000_000_000L
     }
 }

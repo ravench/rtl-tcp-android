@@ -130,7 +130,7 @@
     <string name="about_version">%1$s %2$s (beta)</string>
     <string name="about_licence">Free software under the GNU General Public License, version 2 or later, without any warranty.</string>
     <string name="about_third_party">Contains libusb (LGPL-2.1-or-later), librtlsdr from rtl-sdr-blog (GPL-2.0-or-later), and AndroidX and Kotlin libraries (Apache-2.0).</string>
-    <string name="about_privacy">The app collects no data and makes no internet connections. It listens on the local network only.</string>
+    <string name="about_privacy">The app collects no data and makes no internet connections. It waits for programs on your network to connect to it.</string>
     <string name="about_source">Source code</string>
     <string name="about_privacy_policy">Privacy policy</string>
     <string name="about_licence_texts">Licence texts</string>

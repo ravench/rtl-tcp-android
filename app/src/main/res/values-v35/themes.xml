@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- From Android 15 the app draws behind the status bar, so its icons must contrast with the
+     app's own background (light). -->
+<resources>
+    <style name="Theme.RtlTcpServer" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

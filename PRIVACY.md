@@ -23,9 +23,10 @@ switched on:
   port.
 
 As with `rtl_tcp` itself, there is no password and no encryption. Anyone who can reach the
-phone in the network can connect, receive the samples and change the stick's settings. If your
-router or a VPN makes the phone's port reachable from outside, this applies there as well. Use
-the app only in networks you trust.
+phone in the network can connect, receive the samples and change the stick's settings. The
+server listens on all of the phone's network connections unless you enter one address under
+"Listen on address". If a router, a VPN or a public address on mobile data makes the port
+reachable from outside, this applies there as well. Use the app only in networks you trust.
 
 Radio samples can contain whatever is transmitted on the frequency that is set. The app does
 not decode, record or store them.

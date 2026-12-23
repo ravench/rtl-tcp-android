@@ -152,7 +152,8 @@ The APK is `app/build/outputs/apk/debug/app-debug.apk`. Tests and lint:
 `./gradlew testDebugUnitTest lintDebug`. `./gradlew assembleRelease` builds a minified release
 APK; it is unsigned unless signing values are set (see [RELEASING.md](RELEASING.md)). Two clean
 release builds of the same commit in different directories were identical byte for byte on macOS
-(2026-12-21); whether a Linux build gives the same APK is not checked yet.
+(2026-12-21), and so were the unsigned release APKs of commit `eb55d1a` from GitHub's Linux CI and
+from a Mac (2026-12-22).
 
 The native part (libusb, librtlsdr and a small JNI layer) is built from source by Gradle; see
 [THIRD_PARTY.md](THIRD_PARTY.md).
@@ -255,18 +256,20 @@ Measured on 2026-12-14 (Android 10, R820T stick, powered USB-C hub):
 - [x] Streaming with the screen off for 30 minutes (2026-12-18, continuous reading): 1.920 MS/s on average, largest gap 89 ms at the start and 14 to 30 ms after that, no drops
 - [x] Quick reconnects with continuous reading (2026-12-18): 8 clients with 0.3 s pauses, each at full rate at once, no read stopped
 - [x] Local network only (2026-12-21, Android 16 emulator, release build, no stick): loopback and Wi-Fi are served; a client from outside over the mobile interface is closed within 10 ms; address and announcement follow Wi-Fi off and on
+- [x] The minified release build with a stick (2026-12-22): 60 s at 1.920 MS/s without an interruption, one gap of 0.8 s 3 s after connecting; installed over the debug build it kept the settings, and the running server came back by itself
+- [x] Battery saver (2026-12-22, release build, with the battery exemption): 11 minutes at 1.920 MS/s, 10 of them with the screen off and battery saver on, power reported as unplugged; Android went into deep Doze, largest gap 64 ms, no interruption
+- [x] Start on boot (2026-12-22, release build): after a kernel crash restarted the phone, Android's boot broadcast started the server 61 s after the kernel booted; a client then got 1.919 MS/s for 30 s without an interruption
+- [x] The phone's own hotspot (2026-12-23, release build): 30 s at 1.919 MS/s, no interruption, 0 dropped; the address changed to the hotspot's 20 s after Wi-Fi went off
+- [x] Unplugging and re-plugging the stick while a client is connected (2026-12-23, release build): 3 of 3 times the connection was kept, the settings were restored and samples came about 1 s after plugging in (gaps of 5 to 9 s in all); full rate afterwards, no permission question, no phone restart
 
 Still open:
 
-- [ ] The minified release build with a stick (on an Android 16 emulator without a stick it starts, listens and comes back after an app update, 2026-12-21)
-- [ ] Local network only with a real hotspot, USB tethering, a VPN and mobile data (only unit tests and the emulator so far)
-- [ ] Unplugging and re-plugging the stick while a client is connected (without a client the stick was re-opened by itself after a re-plug, 2026-12-15)
+- [ ] Local network only with USB tethering, a VPN and mobile data on a real phone (only unit tests and the emulator so far)
 - [ ] RTL-SDR Blog V4 stick
-- [ ] Start on boot (after the first unlock)
-- [ ] Restart after Android killed the app, with and without the battery exemption
-- [ ] Behaviour under battery saver
+- [ ] Restart after Android killed the app, with and without the battery exemption (on the test phone killing the app while it was reading crashed the kernel, 2026-12-22, see Known limits)
+- [ ] Battery saver without the battery exemption
 - [ ] Wi-Fi lock behaviour on Android 14 and newer (see below)
-- [ ] The device-reset step of the recovery and the long retry delays (never triggered so far)
+- [ ] The device-reset step of the recovery and the long retry delays (the reset ran once, 2026-12-23, while the stick's plug was bouncing, and failed because the stick was gone)
 - [ ] Silent read starts caught by the 0.8 s start timeout without the client reconnecting (no silent start has occurred since)
 - [ ] Busy behaviour as seen by PocketSpectra's server search
 - [ ] Idle power use of continuous reading, and a silent stick repaired before a client connects
@@ -281,9 +284,10 @@ Still open:
   rate your client uses to get smaller transfers.
 - Some phones' USB host drivers break when in-flight USB transfers are cancelled. On the test
   phone (Android 10, MediaTek MT6761, kernel 4.9, MUSB host) a read stop left the host stuck
-  until a phone restart (2026-12-15) and once crashed the kernel, which restarted the phone
-  (2026-12-17). The app avoids stopping reads (see "keeps streaming between clients"), but the
-  server stop, recovery steps and a removed stick still cancel a read. A stuck host needs a
+  until a phone restart (2026-12-15) and twice crashed the kernel, which restarted the phone
+  (2026-12-17, and 2026-12-22 when the app was killed while reading: the kernel log shows the MUSB
+  driver's own bug check in `musb_urb_dequeue`). The app avoids stopping reads (see "keeps streaming between clients"), but the
+  server stop, recovery steps, a removed stick and the end of the app's process still cancel a read. A stuck host needs a
   phone restart; after a kernel crash the phone restarts by itself, so turn on "start on boot"
   for unattended use.
 

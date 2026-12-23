@@ -10,9 +10,9 @@ Texts and graphics are in `fastlane/metadata/android/en-US`. Privacy policy addr
 `https://github.com/ravench/rtl-tcp-android/blob/main/PRIVACY.md` (also linked in the app under
 "About"; Play requires both).
 
-Google requires a feature graphic and 2 to 8 phone screenshots. The two screenshots come from an
-emulator without a stick. Still missing: one of a running stream, taken on a phone with a stick
-and without private addresses or notifications in the picture.
+Google requires a feature graphic and 2 to 8 phone screenshots. There are three: 1 and 2 come from
+an emulator without a stick, 3 shows a running stream on the test phone, cropped so that no address
+or notification is in the picture.
 
 ## App content
 

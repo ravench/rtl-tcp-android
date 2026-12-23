@@ -67,7 +67,9 @@ class MainActivity : ComponentActivity() {
     /** A stick was plugged in: only tell the engine; start nothing unless the server should run. */
     private fun handleIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            runtime.log.add("USB device attached")
+            // the running service logs it itself; the engine is told in any case, because the
+            // USB permission can come with this intent
+            if (!runtime.engine.isRunning) runtime.log.add("USB device attached")
             runtime.engine.notifyDeviceChanged()
         }
     }

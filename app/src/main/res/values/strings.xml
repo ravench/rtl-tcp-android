@@ -22,7 +22,6 @@
     <string name="service_start_failed">Android did not allow the server to start (%1$s: %2$s). Open the app and start it there.</string>
 
     <!-- header -->
-    <string name="server_switch">Server</string>
     <string name="server_switch_on">Stop the server</string>
     <string name="server_switch_off">Start the server</string>
     <string name="battery_title">Battery optimisation is on</string>
@@ -100,6 +99,8 @@
     <string name="section_log">Log</string>
     <string name="log_empty">Nothing yet</string>
     <string name="log_clear">Clear</string>
+    <string name="log_show_more">Show more</string>
+    <string name="log_show_less">Show less</string>
 
     <!-- settings section -->
     <string name="section_settings">Settings</string>

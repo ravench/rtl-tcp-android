@@ -115,9 +115,10 @@ private fun Header(state: ScreenState, actions: ScreenActions) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.server_switch), style = MaterialTheme.typography.headlineSmall)
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
                     Text(words, style = MaterialTheme.typography.bodyLarge)
                 }
+                Spacer(Modifier.width(12.dp))
                 Switch(
                     checked = running,
                     onCheckedChange = { if (it) actions.start() else actions.stop() },
@@ -340,13 +341,14 @@ private fun StreamSection(st: ServerStatus) {
 
 @Composable
 private fun LogSection(log: List<LogEntry>, actions: ScreenActions) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     Section(stringResource(R.string.section_log)) {
         if (log.isEmpty()) {
             Text(stringResource(R.string.log_empty), style = MaterialTheme.typography.bodyMedium)
         } else {
             SelectionContainer {
                 Column {
-                    for (e in log.asReversed().take(LOG_LINES)) {
+                    for (e in UiFormat.visibleLog(log, expanded)) {
                         Text(
                             "${time(e.timeMs)}  ${e.message}",
                             style = MaterialTheme.typography.bodySmall,
@@ -355,12 +357,17 @@ private fun LogSection(log: List<LogEntry>, actions: ScreenActions) {
                     }
                 }
             }
-            TextButton(onClick = actions.clearLog) { Text(stringResource(R.string.log_clear)) }
+            Row {
+                if (log.size > UiFormat.LOG_LINES_SHORT) {
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(stringResource(if (expanded) R.string.log_show_less else R.string.log_show_more))
+                    }
+                }
+                TextButton(onClick = actions.clearLog) { Text(stringResource(R.string.log_clear)) }
+            }
         }
     }
 }
-
-private const val LOG_LINES = 100
 
 @Composable
 private fun errorText(e: SettingError): String = stringResource(

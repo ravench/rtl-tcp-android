@@ -11,8 +11,9 @@ YOU NEED
 WHAT IT DOES
 
 - Serves samples at the rate the client asks for. Measured on the test phone: 1.92 and 2.4 million samples per second without dropped samples on good Wi-Fi.
-- Keeps streaming with the screen off (tested for 30 minutes), with a notification while the server runs.
+- Keeps streaming with the screen off (tested for 30 minutes, and for 10 minutes with battery saver on), with a notification while the server runs.
 - Is ready for the next client as soon as one leaves.
+- Carries on when the stick is pulled out and plugged in again, if the connected program waits that long.
 - Repairs a stick that stops delivering samples where it can, and says so on the screen when it cannot.
 - Shows the address, the connected client, the stick's settings, dropped samples and a log.
 - Accepts all rtl_tcp commands, including gain, frequency correction, direct sampling and bias tee.
@@ -22,9 +23,9 @@ KNOW THE LIMITS
 
 - One client at a time.
 - No password and no encryption, as with rtl_tcp itself: everyone in the network can receive the samples and retune the stick. Use it only in networks you trust. By default the app serves the local network only and refuses connections over mobile data or a VPN.
-- The USB drivers of some phones can hang or crash when reading from a stick stops. On the test phone this once blocked USB until a restart, and once the phone restarted by itself. The app therefore keeps reading between clients, but stopping the server or pulling out the stick still ends a read.
+- The USB drivers of some phones can hang or crash when reading from a stick stops. On the test phone this once blocked USB until a restart, and twice the phone restarted by itself. The app therefore keeps reading between clients, but stopping the server or pulling out the stick still ends a read.
 - It uses more power than an idle phone, also while no client is connected. Plan for a charger.
-- Not tested yet: starting with the phone, battery saver, pulling out the stick while a client is connected, Android 14 and newer, and the RTL-SDR Blog V4 stick.
+- Not tested yet: Android 14 and newer, and the RTL-SDR Blog V4 stick.
 
 PRIVACY
 
